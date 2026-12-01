@@ -156,7 +156,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api, { errText } from '../api'
@@ -182,6 +182,7 @@ const uploading = ref(false)
 const upload = reactive({ version: '', os: 'linux', arch: 'amd64', note: '', file: null, filename: '' })
 
 let pollTimer = null
+let reqSeq = 0
 
 const tokenConfig = computed(() => {
   if (!tokenClient.value) return ''
@@ -204,12 +205,16 @@ const tokenConfig = computed(() => {
 })
 
 async function load() {
+  const seq = ++reqSeq
+  const kind = isUser.value ? 'user' : 'agent'
   loading.value = true
   try {
-    const { data } = await api.get('/api/clients', { params: { kind: isUser.value ? 'user' : 'agent' } })
+    const { data } = await api.get('/api/clients', { params: { kind } })
+    // 快速切换页面时丢弃过期响应，避免旧数据覆盖新页面
+    if (seq !== reqSeq) return
     items.value = data.items || []
   } finally {
-    loading.value = false
+    if (seq === reqSeq) loading.value = false
   }
 }
 
@@ -411,6 +416,15 @@ async function copy(text) {
     ElMessage.warning('复制失败，请手动选择复制')
   }
 }
+
+// 两个路由复用同一组件实例，切换页面时 onMounted 不会再触发，需主动重新加载
+watch(isUser, () => {
+  items.value = []
+  createVisible.value = false
+  tokenVisible.value = false
+  releasesVisible.value = false
+  load()
+})
 
 onMounted(load)
 onUnmounted(() => {
