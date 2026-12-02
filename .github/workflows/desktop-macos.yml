@@ -1,0 +1,53 @@
+name: Desktop macOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "desktop/macos/**"
+      - "scripts/build-macos-desktop.sh"
+      - "cmd/ptunnel-user/**"
+      - "internal/**"
+      - ".github/workflows/desktop-macos.yml"
+  pull_request:
+    paths:
+      - "desktop/macos/**"
+      - "scripts/build-macos-desktop.sh"
+      - "cmd/ptunnel-user/**"
+      - "internal/**"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build universal .app
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build desktop package
+        run: |
+          chmod +x scripts/build-macos-desktop.sh
+          VERSION=0.5.1 scripts/build-macos-desktop.sh
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: PortTunnel-macos-universal
+          path: dist/macos/*.zip
+          if-no-files-found: error
+
+      - name: Upload pkg (optional)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PortTunnel-macos-pkg
+          path: dist/macos/*.pkg
+          if-no-files-found: ignore
