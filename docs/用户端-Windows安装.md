@@ -4,8 +4,9 @@ PortTunnel 的 Windows 用户端由两个进程组成，均为普通用户权限
 
 | 文件 | 作用 |
 | --- | --- |
-| `PtunnelShell.exe` | 托盘外壳。单实例、开机自启、启动并守护隧道进程、打开本地控制台 |
+| `PtunnelShell.exe` | 托盘外壳。单实例、开机自启、启动并守护隧道进程、内置控制台窗口 |
 | `ptunnel-user.exe` | 隧道引擎。由外壳拉起，不显示窗口，把授权代理映射到 `127.0.0.1` |
+| `Microsoft.Web.WebView2.*.dll`、`WebView2Loader.dll` | 内置浏览器组件，用于在 C# 窗口中承载控制台 |
 
 本地控制台固定监听 `127.0.0.1:17890`，仅回环可访问；令牌保存在
 `%APPDATA%\ptunnel-user\console.token`，外壳打开控制台时会自动附带。
@@ -17,6 +18,9 @@ PortTunnel 的 Windows 用户端由两个进程组成，均为普通用户权限
 ```
 PtunnelShell.exe
 ptunnel-user.exe
+Microsoft.Web.WebView2.Core.dll
+Microsoft.Web.WebView2.WinForms.dll
+WebView2Loader.dll
 install.cmd / install.ps1
 uninstall.cmd / uninstall.ps1
 README.txt
@@ -30,16 +34,24 @@ SHA256SUMS.txt
 1. 将 zip 完整解压到本地目录，**不要**在压缩包内直接运行。
 2. 双击 `install.cmd`（或右键 PowerShell 运行 `install.ps1`）。
 3. 安装器会：
-   - 用 `SHA256SUMS.txt` 校验两个 exe；
+   - 用 `SHA256SUMS.txt` 校验 exe 与 WebView2 组件；
    - 结束正在运行的旧进程；
    - 复制到 `%LOCALAPPDATA%\Programs\Ptunnel`；
    - 创建开始菜单快捷方式；
    - 写入 HKCU 自启项 `PortTunnel`；
    - 在“设置 → 应用”中注册卸载入口；
    - 启动托盘外壳。
-4. 托盘图标出现后，左键单击打开本地控制台，按服务端下发的地址/令牌完成注册。
+4. 托盘图标出现后，双击图标或右键菜单“打开控制台”，在独立窗口中完成注册。
 
 无需管理员权限，不会写 `Program Files`，也不会注册系统服务。
+
+### 内置控制台依赖
+
+控制台由 WebView2 在 C# 窗口中显示，不再跳转系统浏览器。Windows 10/11 通常已随
+Edge 安装 WebView2 Runtime；若目标机器缺失或损坏，外壳会提示并自动回退为系统浏览器，
+不影响隧道功能。可手动安装运行时：
+
+<https://developer.microsoft.com/microsoft-edge/webview2/>
 
 ### 可选参数
 
@@ -146,11 +158,14 @@ netstat -ano | findstr :17890
 ## 自行构建
 
 ```powershell
-# 需要 Go 1.21+ 与 .NET Framework 4.x 自带的 csc，无需安装 .NET SDK
+# 需要 Go 1.21+ 与 .NET Framework 4.x 自带的 csc，无需安装 .NET SDK。
+# 首次构建会从 NuGet 下载 WebView2 SDK（约 10 MB）。
 powershell -ExecutionPolicy Bypass -File scripts\build-windows-desktop.ps1
 
 # 如需 MSI（会下载 WiX 3.14.1，约 41 MB，网络差时不要加）
 powershell -ExecutionPolicy Bypass -File scripts\build-windows-desktop.ps1 -MSI
 ```
 
-产物在 `dist/windows`：两个 exe、安装/卸载脚本、`SHA256SUMS.txt` 和 zip。
+产物在 `dist/windows`：两个 exe、三个 WebView2 组件、安装/卸载脚本、
+`SHA256SUMS.txt` 和 zip。运行环境需要 WebView2 Runtime；Windows 10/11 通常已随
+Edge 提供，缺失时外壳自动回退到系统浏览器。

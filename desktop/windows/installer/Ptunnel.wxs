@@ -25,6 +25,9 @@
                           Advertise="no" />
               </File>
               <File Id="PtunnelUserExe" Source="$(var.InputDir)\ptunnel-user.exe" />
+              <File Id="WebView2CoreDll" Source="$(var.InputDir)\Microsoft.Web.WebView2.Core.dll" />
+              <File Id="WebView2WinFormsDll" Source="$(var.InputDir)\Microsoft.Web.WebView2.WinForms.dll" />
+              <File Id="WebView2LoaderDll" Source="$(var.InputDir)\WebView2Loader.dll" />
               <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
               <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
               <RegistryValue Root="HKCU" Key="Software\PortTunnel" Name="InstallDir"

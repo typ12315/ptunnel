@@ -68,10 +68,16 @@ function Stop-RunningProcesses {
 Write-Step "Source: $here"
 Write-Step "Target: $InstallDir"
 
-Test-SourceFile "PtunnelShell.exe" | Out-Null
-Test-SourceFile "ptunnel-user.exe" | Out-Null
-Assert-Checksum "PtunnelShell.exe"
-Assert-Checksum "ptunnel-user.exe"
+$webViewFiles = @(
+    "Microsoft.Web.WebView2.Core.dll",
+    "Microsoft.Web.WebView2.WinForms.dll",
+    "WebView2Loader.dll"
+)
+$requiredFiles = @("PtunnelShell.exe", "ptunnel-user.exe") + $webViewFiles
+foreach ($name in $requiredFiles) {
+    Test-SourceFile $name | Out-Null
+    Assert-Checksum $name
+}
 
 Write-Step "Stopping running PortTunnel processes"
 Stop-RunningProcesses
@@ -79,6 +85,9 @@ Stop-RunningProcesses
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $here "PtunnelShell.exe") -Destination $shellExe -Force
 Copy-Item -LiteralPath (Join-Path $here "ptunnel-user.exe") -Destination $sidecarExe -Force
+foreach ($name in $webViewFiles) {
+    Copy-Item -LiteralPath (Join-Path $here $name) -Destination (Join-Path $InstallDir $name) -Force
+}
 
 $readme = Join-Path $here "README.txt"
 if (Test-Path -LiteralPath $readme) {

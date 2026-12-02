@@ -56,8 +56,8 @@ namespace PtunnelShell
             return url;
         }
 
-        /// <summary>第二个实例启动时调用：尽力打开已运行实例的控制台。</summary>
-        public static void OpenConsoleOrWarn()
+        /// <summary>WebView2 不可用时的兜底：用系统浏览器打开控制台。</summary>
+        public static void OpenConsoleInBrowser()
         {
             try
             {
@@ -72,7 +72,7 @@ namespace PtunnelShell
                 // 落到下面的提示
             }
             MessageBox.Show(
-                "PortTunnel 已在运行，但本地控制台尚未就绪。请通过托盘图标打开控制台。",
+                "本地控制台尚未就绪，请稍后通过托盘图标重试。",
                 "PortTunnel",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);

@@ -5,6 +5,9 @@ Contents
 --------
   PtunnelShell.exe   Tray shell (starts and supervises the tunnel)
   ptunnel-user.exe   Tunnel engine (invoked by the shell, no UI of its own)
+  Microsoft.Web.WebView2.Core.dll
+  Microsoft.Web.WebView2.WinForms.dll
+  WebView2Loader.dll Embedded console host (WebView2 SDK)
   install.cmd        Per-user installer (double-click)
   install.ps1        Same installer, PowerShell entry point
   uninstall.cmd      Per-user uninstaller (double-click)
@@ -17,12 +20,19 @@ Install
   2. Double-click install.cmd.
      If Windows shows a SmartScreen warning because the build is not code
      signed yet, choose "More info" -> "Run anyway".
-  3. The tray icon appears. Left-click it to open the local console.
+  3. The tray icon appears. Double-click it (or use the tray menu) to open
+     the built-in console window.
 
 The installer needs no administrator rights. Files are copied to
   %LOCALAPPDATA%\Programs\Ptunnel
 and configuration lives in
   %APPDATA%\ptunnel-user
+
+The console is shown inside the tray shell with Microsoft Edge WebView2.
+Windows 10/11 normally already has the WebView2 Runtime through Edge. If it
+is missing, the shell falls back to opening the console in your default
+browser. You can install the runtime from:
+  https://developer.microsoft.com/microsoft-edge/webview2/
 
 Auto-start
 ----------
