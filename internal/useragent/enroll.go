@@ -145,6 +145,11 @@ func (a *Agent) renewCert(cfg *config.UserConfig) error {
 
 // enrollHTTPClient 构造注册/续期用的 HTTP 客户端（不校验证书主机名，按 CA 或指纹校验）。
 func (a *Agent) enrollHTTPClient(cfg *config.UserConfig) (*http.Client, error) {
+	return a.certHTTPClient(cfg, 20*time.Second)
+}
+
+// certHTTPClient 构造携带用户端证书的 HTTP 客户端，timeout 由调用方按用途指定。
+func (a *Agent) certHTTPClient(cfg *config.UserConfig, timeout time.Duration) (*http.Client, error) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if fp := cfg.Server.Fingerprint; fp != "" {
 		want := strings.ToLower(strings.TrimPrefix(fp, "sha256:"))
@@ -169,7 +174,7 @@ func (a *Agent) enrollHTTPClient(cfg *config.UserConfig) (*http.Client, error) {
 		tlsCfg.Certificates = []tls.Certificate{cert}
 	}
 	transport := &http.Transport{TLSClientConfig: tlsCfg}
-	return &http.Client{Transport: transport, Timeout: 20 * time.Second}, nil
+	return &http.Client{Transport: transport, Timeout: timeout}, nil
 }
 
 func loadUserPool(caPath string) (*x509.CertPool, error) {

@@ -16,11 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/yamux"
 
 	"ptunnel/internal/config"
+	"ptunnel/internal/selfupdate"
 	"ptunnel/internal/tunnel"
 )
 
@@ -134,8 +136,11 @@ type Agent struct {
 	clientID string
 	mappings map[string]*mapping
 	conn     net.Conn
+	ctrl     *tunnel.Control
 	events   []Event
 	seq      int64
+
+	upgrading atomic.Bool
 
 	reload chan struct{}
 }
@@ -165,6 +170,10 @@ func New(cfgPath string, logger *slog.Logger, version string) (*Agent, error) {
 
 // Run 启动用户端并持续重连，直到 ctx 取消。
 func (a *Agent) Run(ctx context.Context) {
+	// 尽力清理上次升级遗留的临时文件（Windows 可能仍短暂占用）
+	if exe, err := executablePath(); err == nil {
+		selfupdate.CleanupOld(exe, a.log)
+	}
 	backoff := a.snapshotCfg().Tunnel.ReconnectMin.D()
 	if backoff <= 0 {
 		backoff = time.Second
@@ -278,6 +287,8 @@ func (a *Agent) session(ctx context.Context, cfg *config.UserConfig) error {
 		return fmt.Errorf("打开控制流失败: %w", err)
 	}
 	ctrl := tunnel.NewControl(ctrlStream)
+	a.setCtrl(ctrl)
+	defer a.clearCtrl(ctrl)
 	hello := tunnel.Hello{
 		Version: a.version,
 		OS:      runtime.GOOS,
@@ -320,6 +331,13 @@ func (a *Agent) session(ctx context.Context, cfg *config.UserConfig) error {
 			var k tunnel.Kick
 			_ = json.Unmarshal(payload, &k)
 			return fmt.Errorf("被服务端断开: %s", k.Reason)
+		case tunnel.MsgUpgrade:
+			var u tunnel.Upgrade
+			if err := json.Unmarshal(payload, &u); err != nil {
+				continue
+			}
+			a.log.Info("收到升级指令", "version", u.Version, "arch", u.Arch, "size", u.Size)
+			go a.handleUpgrade(ctrl, u)
 		case tunnel.MsgServerShutdown:
 			return fmt.Errorf("服务端正在关闭")
 		}
@@ -525,6 +543,29 @@ func (a *Agent) clearConn(c net.Conn) {
 		a.conn = nil
 	}
 	a.mu.Unlock()
+}
+
+// setCtrl 登记当前会话的控制流，供在线升级回报结果时使用。
+func (a *Agent) setCtrl(c *tunnel.Control) {
+	a.mu.Lock()
+	a.ctrl = c
+	a.mu.Unlock()
+}
+
+// clearCtrl 在会话结束时撤销控制流登记，避免升级协程向已关闭的连接写入。
+func (a *Agent) clearCtrl(c *tunnel.Control) {
+	a.mu.Lock()
+	if a.ctrl == c {
+		a.ctrl = nil
+	}
+	a.mu.Unlock()
+}
+
+// currentCtrl 返回当前会话的控制流；没有活动会话时返回 nil。
+func (a *Agent) currentCtrl() *tunnel.Control {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ctrl
 }
 
 func (a *Agent) setState(state, lastErr string) {
