@@ -24,7 +24,9 @@ foreach ($t in $targets) {
   $ext = if ($t.OS -eq "windows") { ".exe" } else { "" }
   $name = "ptunnel-user-$($t.OS)-$($t.Arch)$ext"
   $out = Join-Path $OutDir $name
-  go build -trimpath -ldflags "-s -w -X main.version=$Version" -o $out ./cmd/ptunnel-user
+  $ldflags = "-s -w -X main.version=$Version"
+  if ($t.OS -eq "windows") { $ldflags = "-H windowsgui " + $ldflags }
+  go build -trimpath -ldflags $ldflags -o $out ./cmd/ptunnel-user
   $hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLower()
   $lines += "$hash  $name"
   Write-Host "built $out"

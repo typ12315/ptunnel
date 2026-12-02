@@ -15,6 +15,11 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $out = Join-Path $root "dist\windows"
 $shellDir = Join-Path $root "desktop\windows\PtunnelShell"
+# Start from a clean output directory so removed files (for example the old
+# .cmd launchers) never end up in SHA256SUMS.txt or the zip.
+if (Test-Path -LiteralPath $out) {
+    Remove-Item -LiteralPath $out -Recurse -Force
+}
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 
 Write-Host "[1/6] 构建 ptunnel-user.exe (windows/amd64)"
@@ -23,7 +28,9 @@ $env:GOARCH = "amd64"
 $env:CGO_ENABLED = "0"
 Push-Location $root
 try {
-    go build -trimpath -ldflags "-s -w -X main.version=$Version" -o (Join-Path $out "ptunnel-user.exe") ./cmd/ptunnel-user
+    # -H windowsgui keeps the Go engine in the GUI subsystem. Together with the
+    # shell's CreateNoWindow flag this guarantees no console window ever flashes.
+    go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=$Version" -o (Join-Path $out "ptunnel-user.exe") ./cmd/ptunnel-user
 } finally {
     Pop-Location
     Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
@@ -93,7 +100,7 @@ foreach ($path in @($wv2CoreDll, $wv2WinFormsDll, $wv2LoaderDll)) {
 
 Write-Host "[4/6] 复制安装与卸载脚本"
 $installerDir = Join-Path $root "desktop\windows\installer"
-foreach ($name in @("install.ps1", "install.cmd", "uninstall.ps1", "uninstall.cmd", "README.txt")) {
+foreach ($name in @("install.vbs", "install.ps1", "uninstall.vbs", "uninstall.ps1", "README.txt")) {
     $src = Join-Path $installerDir $name
     if (-not (Test-Path $src)) { throw "缺少安装脚本：$src" }
     Copy-Item -LiteralPath $src -Destination (Join-Path $out $name) -Force
@@ -116,10 +123,10 @@ $zipFiles = @(
     "Microsoft.Web.WebView2.Core.dll",
     "Microsoft.Web.WebView2.WinForms.dll",
     "WebView2Loader.dll",
+    "install.vbs",
     "install.ps1",
-    "install.cmd",
+    "uninstall.vbs",
     "uninstall.ps1",
-    "uninstall.cmd",
     "README.txt",
     "SHA256SUMS.txt"
 ) | ForEach-Object { Join-Path $out $_ }

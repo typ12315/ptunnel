@@ -69,7 +69,9 @@ func run() int {
 	}
 	defer rot.Close()
 
-	logger := slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, rot), &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// 日志先写文件：Windows 构建使用 GUI 子系统（-H windowsgui），stderr 可能没有
+	// 有效句柄；把文件放在前面可确保即使 stderr 写入失败也不会丢日志。
+	logger := slog.New(slog.NewTextHandler(io.MultiWriter(rot, os.Stderr), &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
 	token, tokenPath, err := loadConsoleToken(dir, consoleToken)

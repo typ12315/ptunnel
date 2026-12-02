@@ -14,8 +14,10 @@ build() {
   local os="$1" arch="$2" ext=""
   [ "$os" = "windows" ] && ext=".exe"
   local name="ptunnel-user-${os}-${arch}${ext}"
+  local ldflags="-s -w -X main.version=${VERSION}"
+  [ "$os" = "windows" ] && ldflags="-H windowsgui ${ldflags}"
   GOOS="$os" GOARCH="$arch" go build -trimpath \
-    -ldflags "-s -w -X main.version=${VERSION}" \
+    -ldflags "$ldflags" \
     -o "${OUT_DIR}/${name}" ./cmd/ptunnel-user
   echo "built ${OUT_DIR}/${name}"
 }
