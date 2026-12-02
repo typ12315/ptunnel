@@ -11,6 +11,10 @@ PortTunnel 的 Windows 用户端由两个进程组成，均为普通用户权限
 本地控制台固定监听 `127.0.0.1:17890`，仅回环可访问；令牌保存在
 `%APPDATA%\ptunnel-user\console.token`，外壳打开控制台时会自动附带。
 
+安装、卸载、启动和升级重启都不会弹出黑色控制台窗口：安装/卸载使用 VBS
+静默启动器，外壳与引擎均编译为 Windows GUI 子系统，引擎只由外壳以隐藏窗口
+方式启动。
+
 ## 分发包内容
 
 `dist/windows/PortTunnel-<版本>-windows-x64.zip`：
@@ -21,8 +25,8 @@ ptunnel-user.exe
 Microsoft.Web.WebView2.Core.dll
 Microsoft.Web.WebView2.WinForms.dll
 WebView2Loader.dll
-install.cmd / install.ps1
-uninstall.cmd / uninstall.ps1
+install.vbs / install.ps1
+uninstall.vbs / uninstall.ps1
 README.txt
 SHA256SUMS.txt
 ```
@@ -32,7 +36,8 @@ SHA256SUMS.txt
 ## 安装
 
 1. 将 zip 完整解压到本地目录，**不要**在压缩包内直接运行。
-2. 双击 `install.cmd`（或右键 PowerShell 运行 `install.ps1`）。
+2. 双击 `install.vbs`。它会在后台静默调用安装脚本，不会弹出黑框；高级用法可
+   直接运行 `install.ps1`。
 3. 安装器会：
    - 用 `SHA256SUMS.txt` 校验 exe 与 WebView2 组件；
    - 结束正在运行的旧进程；
@@ -57,19 +62,19 @@ Edge 安装 WebView2 Runtime；若目标机器缺失或损坏，外壳会提示�
 
 ```powershell
 # 不设开机自启
-install.cmd -NoAutoStart
+wscript.exe install.vbs -NoAutoStart
 
 # 安装后不立即启动
-install.cmd -NoLaunch
+wscript.exe install.vbs -NoLaunch
 
 # 安装到自定义目录（仍为当前用户）
-install.cmd -InstallDir "D:\Tools\PortTunnel"
+wscript.exe install.vbs -InstallDir "D:\Tools\PortTunnel"
 ```
 
 ## 可选：MSI 安装（托管分发）
 
 `dist/windows/PortTunnel-<版本>-x64.msi` 是 per-user MSI，安装到同一目录并创建
-开始菜单快捷方式。它不写入自启项，也不附带 `install.cmd`/`uninstall.ps1`
+开始菜单快捷方式。它不写入自启项，也不附带 VBS/PowerShell 安装脚本
 （由 MSI 自身管理安装与卸载）；需要自启时在托盘菜单中勾选。
 
 构建：
@@ -80,12 +85,12 @@ powershell -ExecutionPolicy Bypass -File scripts\build-windows-desktop.ps1 -MSI
 
 WiX 3.14.1 优先从 NuGet CDN 获取，失败时回退 GitHub。管理员账户在提升的终端中
 执行 MSI 时，卸载信息可能注册到 HKLM（卸载需管理员）；普通用户双击安装则为
-当前用户安装。日常分发仍推荐 `install.cmd`。
+当前用户安装。日常分发仍推荐 `install.vbs`。
 
 ## 升级
 
-**不要通过重新安装来升级。** 引擎通过已有的双向 TLS 通道向服务端查询新版本，
-下载后校验 SHA-256 并原地替换，然后由托盘外壳自动拉起新进程：
+**不要通过重新安装来升级。** 引擎收到服务端下发的升级指令后，通过已有的双向
+TLS 通道下载新版本，校验 SHA-256 并原地替换，然后由托盘外壳自动拉起新进程：
 
 1. 外壳以 `-parent-pid` 启动引擎，并设置环境变量 `PTUNNEL_SUPERVISED=1`；
 2. 在线升级时引擎以退出码 `75` 退出，表示“请外壳重启我”；
@@ -96,13 +101,13 @@ WiX 3.14.1 优先从 NuGet CDN 获取，失败时回退 GitHub。管理员账户
 
 ## 卸载
 
-- 双击 `uninstall.cmd`；或
+- 双击 `uninstall.vbs`（静默，无黑框）；或
 - Windows 设置 → 应用 → PortTunnel → 卸载。
 
 默认同时删除 `%APPDATA%\ptunnel-user`（证书、配置、日志）。保留配置：
 
 ```powershell
-uninstall.cmd -KeepConfig
+wscript.exe uninstall.vbs -KeepConfig
 ```
 
 ## 路径与日志
@@ -118,7 +123,7 @@ uninstall.cmd -KeepConfig
 ## 代码签名与 SmartScreen
 
 当前构建**未签名**。通过钉钉/微信接收的 zip 会被打上 Mark-of-the-Web，
-首次运行 `install.cmd` 时 SmartScreen 可能提示“Windows 已保护你的电脑”：
+首次运行 `install.vbs` 时 Windows 可能提示脚本来源不可信：
 选择“更多信息 → 仍要运行”。
 
 正式分发时应：
@@ -152,7 +157,7 @@ netstat -ano | findstr :17890
 
 **卸载后残留**
 
-`uninstall.cmd -KeepConfig` 会保留配置；手动删除 `%APPDATA%\ptunnel-user`
+`wscript.exe uninstall.vbs -KeepConfig` 会保留配置；手动删除 `%APPDATA%\ptunnel-user`
 与 `%LOCALAPPDATA%\PtunnelShell` 即可彻底清理。
 
 ## 自行构建
