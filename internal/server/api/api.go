@@ -113,6 +113,7 @@ func (s *Server) ClientHandler() http.Handler {
 	api.POST("/enroll", s.handleEnroll)
 	api.POST("/client/cert/renew", s.handleRenewCert)
 	api.GET("/client/upgrade/artifact", s.handleDownloadArtifact)
+	api.GET("/client/upgrade/check", s.handleCheckUpgrade)
 	return r
 }
 

@@ -15,7 +15,7 @@ const maxReleaseSize = 200 << 20
 
 // 支持的平台。客户端通过 runtime.GOOS / GOARCH 上报，必须完全一致才会被选中。
 var (
-	releaseOS   = map[string]bool{"linux": true, "darwin": true}
+	releaseOS   = map[string]bool{"linux": true, "darwin": true, "windows": true}
 	releaseArch = map[string]bool{"amd64": true, "arm64": true, "arm": true}
 )
 
@@ -44,7 +44,7 @@ func (s *Server) handleUploadRelease(c *gin.Context) {
 	}
 	osName := strings.ToLower(strings.TrimSpace(c.PostForm("os")))
 	if !releaseOS[osName] {
-		fail(c, http.StatusBadRequest, "invalid_os", "不支持的系统，可选 linux / darwin")
+		fail(c, http.StatusBadRequest, "invalid_os", "不支持的系统，可选 linux / darwin / windows")
 		return
 	}
 	arch := strings.ToLower(strings.TrimSpace(c.PostForm("arch")))
@@ -175,6 +175,47 @@ func (s *Server) handleDownloadArtifact(c *gin.Context) {
 	c.Header("X-Version", best.Version)
 	c.Header("X-SHA256", best.SHA256)
 	c.File(s.rel.Path(best))
+}
+
+// handleCheckUpgrade 供客户端查询是否存在可用更新，通过客户端证书 CN 识别身份。
+// 与升级包下载保持一致：只返回该客户端平台对应的最高版本，不泄露内部错误。
+func (s *Server) handleCheckUpgrade(c *gin.Context) {
+	cn := ""
+	if c.Request.TLS != nil && len(c.Request.TLS.PeerCertificates) > 0 {
+		cn = c.Request.TLS.PeerCertificates[0].Subject.CommonName
+	}
+	if cn == "" {
+		fail(c, http.StatusUnauthorized, "no_client_cert", "缺少客户端证书")
+		return
+	}
+	cl, err := s.st.GetClient(cn)
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if cl == nil || !cl.Enabled || cl.RevokedAt != nil {
+		fail(c, http.StatusForbidden, "client_forbidden", "客户端不存在、已禁用或证书已吊销")
+		return
+	}
+	best, err := s.rel.Best(cl.OS, cl.Arch)
+	if err != nil {
+		s.failInternal(c, err, "查询升级包失败")
+		return
+	}
+	available := best != nil && release.IsUpgradeable(cl.Version, best.Version)
+	version, size, sha := "", int64(0), ""
+	if available {
+		version, size, sha = best.Version, best.Size, best.SHA256
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"available": available,
+		"current":   cl.Version,
+		"version":   version,
+		"os":        cl.OS,
+		"arch":      cl.Arch,
+		"size":      size,
+		"sha256":    sha,
+	})
 }
 
 func validReleaseVersion(v string) bool {
