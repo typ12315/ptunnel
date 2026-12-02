@@ -110,6 +110,8 @@
         <el-form-item label="系统">
           <el-select v-model="upload.os" style="width: 110px">
             <el-option label="linux" value="linux" />
+            <el-option label="darwin" value="darwin" />
+            <el-option label="Windows" value="windows" />
           </el-select>
         </el-form-item>
         <el-form-item label="架构">
