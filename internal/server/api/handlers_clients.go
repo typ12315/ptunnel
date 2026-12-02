@@ -25,14 +25,20 @@ type clientDTO struct {
 	GrantCount    int                     `json:"grant_count"`
 }
 
-func (s *Server) toClientDTO(c *store.Client) clientDTO {
-	idx, _ := s.rel.Index()
-	return s.toClientDTOWith(c, idx)
+func (s *Server) toClientDTO(gc *gin.Context, c *store.Client) clientDTO {
+	idx, err := s.rel.Index()
+	if err != nil {
+		s.logWarn(gc, "读取升级包索引失败", err, "op", "release_index")
+	}
+	return s.toClientDTOWith(gc, c, idx)
 }
 
 // toClientDTOWith 使用预取的版本索引构造 DTO，避免列表接口逐行查询升级包。
-func (s *Server) toClientDTOWith(c *store.Client, idx map[string]string) clientDTO {
-	proxies, _ := s.st.ListProxies(c.ID)
+func (s *Server) toClientDTOWith(gc *gin.Context, c *store.Client, idx map[string]string) clientDTO {
+	proxies, err := s.st.ListProxies(c.ID)
+	if err != nil {
+		s.logWarn(gc, "查询客户端代理失败", err, "op", "list_proxies", "client", c.ID)
+	}
 	pending := 0
 	for _, p := range proxies {
 		if p.Approval == "pending" {
@@ -44,6 +50,8 @@ func (s *Server) toClientDTOWith(c *store.Client, idx map[string]string) clientD
 	if c.Kind == "user" {
 		if g, err := s.st.ListGrantsByClient(c.ID); err == nil {
 			grants = len(g)
+		} else {
+			s.logWarn(gc, "查询客户端授权失败", err, "op", "list_grants", "client", c.ID)
 		}
 	}
 	return clientDTO{
@@ -61,13 +69,16 @@ func (s *Server) toClientDTOWith(c *store.Client, idx map[string]string) clientD
 func (s *Server) handleListClients(c *gin.Context) {
 	list, err := s.st.ListClientsByKind(strings.ToLower(strings.TrimSpace(c.Query("kind"))))
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询客户端失败")
+		s.failInternal(c, err, "查询客户端失败")
 		return
 	}
 	out := make([]clientDTO, 0, len(list))
-	idx, _ := s.rel.Index()
+	idx, err := s.rel.Index()
+	if err != nil {
+		s.logWarn(c, "读取升级包索引失败", err, "op", "release_index")
+	}
 	for _, cl := range list {
-		out = append(out, s.toClientDTOWith(cl, idx))
+		out = append(out, s.toClientDTOWith(c, cl, idx))
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out, "total": len(out)})
 }
@@ -93,7 +104,12 @@ func (s *Server) handleCreateClient(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_kind", "类型仅支持 agent（内网客户端）或 user（用户端）")
 		return
 	}
-	if existing, _ := s.st.GetClientByName(req.Name); existing != nil {
+	existing, err := s.st.GetClientByName(req.Name)
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if existing != nil {
 		fail(c, http.StatusConflict, "name_exists", "客户端名称已存在")
 		return
 	}
@@ -110,12 +126,12 @@ func (s *Server) handleCreateClient(c *gin.Context) {
 	expire := time.Now().Add(15 * time.Minute)
 	cl.TokenExpire = &expire
 	if err := s.st.CreateClient(cl); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "创建客户端失败")
+		s.failInternal(c, err, "创建客户端失败")
 		return
 	}
 	s.audit(c, "client.create", "client", cl.ID, "新建客户端: "+cl.Name)
 	c.JSON(http.StatusOK, gin.H{
-		"client":       s.toClientDTO(cl),
+		"client":       s.toClientDTO(c, cl),
 		"enroll_token": token,
 		"token_expire": expire,
 	})
@@ -124,15 +140,18 @@ func (s *Server) handleCreateClient(c *gin.Context) {
 func (s *Server) handleGetClient(c *gin.Context) {
 	cl, err := s.st.GetClient(c.Param("id"))
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询客户端失败")
+		s.failInternal(c, err, "查询客户端失败")
 		return
 	}
 	if cl == nil {
 		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
 		return
 	}
-	proxies, _ := s.st.ListProxies(cl.ID)
-	c.JSON(http.StatusOK, gin.H{"client": s.toClientDTO(cl), "proxies": proxies})
+	proxies, err := s.st.ListProxies(cl.ID)
+	if err != nil {
+		s.logWarn(c, "查询客户端代理失败", err, "op", "list_proxies", "client", cl.ID)
+	}
+	c.JSON(http.StatusOK, gin.H{"client": s.toClientDTO(c, cl), "proxies": proxies})
 }
 
 type updateClientReq struct {
@@ -143,7 +162,11 @@ type updateClientReq struct {
 
 func (s *Server) handleUpdateClient(c *gin.Context) {
 	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil || cl == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if cl == nil {
 		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
 		return
 	}
@@ -154,7 +177,12 @@ func (s *Server) handleUpdateClient(c *gin.Context) {
 	}
 	name, remark, enabled := cl.Name, cl.Remark, cl.Enabled
 	if req.Name != nil && *req.Name != "" {
-		if other, _ := s.st.GetClientByName(*req.Name); other != nil && other.ID != cl.ID {
+		other, err := s.st.GetClientByName(*req.Name)
+		if err != nil {
+			s.failInternal(c, err, "查询客户端失败")
+			return
+		}
+		if other != nil && other.ID != cl.ID {
 			fail(c, http.StatusConflict, "name_exists", "客户端名称已存在")
 			return
 		}
@@ -167,27 +195,33 @@ func (s *Server) handleUpdateClient(c *gin.Context) {
 		enabled = *req.Enabled
 	}
 	if err := s.st.UpdateClient(cl.ID, name, remark, enabled); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "更新客户端失败")
+		s.failInternal(c, err, "更新客户端失败")
 		return
 	}
 	if !enabled && cl.Enabled {
 		s.mgr.Kick(cl.ID, "客户端已被禁用")
 	}
 	s.SyncPorts()
-	_ = s.mgr.Push(cl.ID)
+	if err := s.mgr.Push(cl.ID); err != nil {
+		s.logWarn(c, "下发客户端配置失败", err, "op", "push_client", "client", cl.ID)
+	}
 	s.audit(c, "client.update", "client", cl.ID, "更新客户端")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 func (s *Server) handleDeleteClient(c *gin.Context) {
 	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil || cl == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if cl == nil {
 		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
 		return
 	}
 	s.mgr.Kick(cl.ID, "客户端已被删除")
 	if err := s.st.DeleteClient(cl.ID); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "删除客户端失败")
+		s.failInternal(c, err, "删除客户端失败")
 		return
 	}
 	s.SyncPorts()
@@ -197,14 +231,18 @@ func (s *Server) handleDeleteClient(c *gin.Context) {
 
 func (s *Server) handleNewToken(c *gin.Context) {
 	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil || cl == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if cl == nil {
 		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
 		return
 	}
 	token := auth.RandomToken()
 	expire := time.Now().Add(15 * time.Minute)
 	if err := s.st.SetClientToken(cl.ID, auth.TokenHash(token), expire); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "生成令牌失败")
+		s.failInternal(c, err, "生成令牌失败")
 		return
 	}
 	s.audit(c, "client.enroll_token", "client", cl.ID, "重新生成注册令牌")
@@ -213,12 +251,16 @@ func (s *Server) handleNewToken(c *gin.Context) {
 
 func (s *Server) handleRevokeCert(c *gin.Context) {
 	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil || cl == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if cl == nil {
 		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
 		return
 	}
 	if err := s.st.RevokeClientCert(cl.ID); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "吊销证书失败")
+		s.failInternal(c, err, "吊销证书失败")
 		return
 	}
 	s.mgr.Kick(cl.ID, "证书已被吊销")
@@ -229,7 +271,7 @@ func (s *Server) handleRevokeCert(c *gin.Context) {
 func (s *Server) handlePendingProxies(c *gin.Context) {
 	list, err := s.st.ListProxies(c.Param("id"))
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询失败")
+		s.failInternal(c, err, "查询失败")
 		return
 	}
 	out := make([]*store.Proxy, 0)

@@ -24,9 +24,12 @@ type proxyDTO struct {
 	Stat       proxy.Stat `json:"stat"`
 }
 
-func (s *Server) toProxyDTO(p *store.Proxy, stats map[string]proxy.Stat) proxyDTO {
+func (s *Server) toProxyDTO(gc *gin.Context, p *store.Proxy, stats map[string]proxy.Stat) proxyDTO {
 	dto := proxyDTO{Proxy: p, Stat: stats[p.ID]}
-	if cl, err := s.st.GetClient(p.ClientID); err == nil && cl != nil {
+	cl, err := s.st.GetClient(p.ClientID)
+	if err != nil {
+		s.logWarn(gc, "查询代理所属客户端失败", err, "op", "get_client", "client", p.ClientID)
+	} else if cl != nil {
 		dto.ClientName = cl.Name
 		dto.Online = s.mgr.IsOnline(p.ClientID)
 	}
@@ -36,14 +39,17 @@ func (s *Server) toProxyDTO(p *store.Proxy, stats map[string]proxy.Stat) proxyDT
 func (s *Server) handleListProxies(c *gin.Context) {
 	list, err := s.st.ListProxies(c.Query("client_id"))
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询代理失败")
+		s.failInternal(c, err, "查询代理失败")
 		return
 	}
 	stats := s.ph.Snapshot()
-	grants, _ := s.st.CountGrantsByProxy()
+	grants, err := s.st.CountGrantsByProxy()
+	if err != nil {
+		s.logWarn(c, "统计代理授权失败", err, "op", "count_grants")
+	}
 	out := make([]proxyDTO, 0, len(list))
 	for _, p := range list {
-		dto := s.toProxyDTO(p, stats)
+		dto := s.toProxyDTO(c, p, stats)
 		dto.GrantCount = grants[p.ID]
 		out = append(out, dto)
 	}
@@ -129,12 +135,16 @@ func (s *Server) handleCreateProxy(c *gin.Context) {
 		return
 	}
 	cl, err := s.st.GetClient(req.ClientID)
-	if err != nil || cl == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if cl == nil {
 		fail(c, http.StatusBadRequest, "invalid_client", "客户端不存在")
 		return
 	}
 	if name, err := s.st.ProxyConflict(req.BindAddr, req.Protocol, req.RemotePort, ""); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "检查端口冲突失败")
+		s.failInternal(c, err, "检查端口冲突失败")
 		return
 	} else if name != "" {
 		fail(c, http.StatusConflict, "proxy_port_conflict", fmt.Sprintf("端口 %d 已被代理 %q 占用", req.RemotePort, name))
@@ -173,18 +183,24 @@ func (s *Server) handleCreateProxy(c *gin.Context) {
 		State:       "idle",
 	}
 	if err := s.st.CreateProxy(p); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "创建代理失败: "+err.Error())
+		s.failInternal(c, err, "创建代理失败")
 		return
 	}
 	s.SyncPorts()
-	_ = s.mgr.Push(cl.ID)
+	if err := s.mgr.Push(cl.ID); err != nil {
+		s.logWarn(c, "下发代理配置失败", err, "op", "push_client", "client", cl.ID)
+	}
 	s.audit(c, "proxy.create", "proxy", p.ID, fmt.Sprintf("新建代理 %s: %d -> %s", p.Name, p.RemotePort, p.TargetAddr))
-	c.JSON(http.StatusOK, gin.H{"proxy": s.toProxyDTO(p, s.ph.Snapshot())})
+	c.JSON(http.StatusOK, gin.H{"proxy": s.toProxyDTO(c, p, s.ph.Snapshot())})
 }
 
 func (s *Server) handleUpdateProxy(c *gin.Context) {
 	p, err := s.st.GetProxy(c.Param("id"))
-	if err != nil || p == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询代理失败")
+		return
+	}
+	if p == nil {
 		fail(c, http.StatusNotFound, "not_found", "代理不存在")
 		return
 	}
@@ -217,7 +233,7 @@ func (s *Server) handleUpdateProxy(c *gin.Context) {
 		return
 	}
 	if name, err := s.st.ProxyConflict(req.BindAddr, req.Protocol, req.RemotePort, p.ID); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "检查端口冲突失败")
+		s.failInternal(c, err, "检查端口冲突失败")
 		return
 	} else if name != "" {
 		fail(c, http.StatusConflict, "proxy_port_conflict", fmt.Sprintf("端口 %d 已被代理 %q 占用", req.RemotePort, name))
@@ -243,27 +259,35 @@ func (s *Server) handleUpdateProxy(c *gin.Context) {
 		p.Enabled = *req.Enabled
 	}
 	if err := s.st.UpdateProxy(p); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "更新代理失败")
+		s.failInternal(c, err, "更新代理失败")
 		return
 	}
 	s.SyncPorts()
-	_ = s.mgr.Push(p.ClientID)
+	if err := s.mgr.Push(p.ClientID); err != nil {
+		s.logWarn(c, "下发代理配置失败", err, "op", "push_client", "client", p.ClientID)
+	}
 	s.audit(c, "proxy.update", "proxy", p.ID, fmt.Sprintf("更新代理 %s: %d -> %s", p.Name, p.RemotePort, p.TargetAddr))
-	c.JSON(http.StatusOK, gin.H{"proxy": s.toProxyDTO(p, s.ph.Snapshot())})
+	c.JSON(http.StatusOK, gin.H{"proxy": s.toProxyDTO(c, p, s.ph.Snapshot())})
 }
 
 func (s *Server) handleDeleteProxy(c *gin.Context) {
 	p, err := s.st.GetProxy(c.Param("id"))
-	if err != nil || p == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询代理失败")
+		return
+	}
+	if p == nil {
 		fail(c, http.StatusNotFound, "not_found", "代理不存在")
 		return
 	}
 	s.ports.Remove(p.ID)
 	if err := s.st.DeleteProxy(p.ID); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "删除代理失败")
+		s.failInternal(c, err, "删除代理失败")
 		return
 	}
-	_ = s.mgr.Push(p.ClientID)
+	if err := s.mgr.Push(p.ClientID); err != nil {
+		s.logWarn(c, "下发代理配置失败", err, "op", "push_client", "client", p.ClientID)
+	}
 	s.audit(c, "proxy.delete", "proxy", p.ID, "删除代理: "+p.Name)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -271,7 +295,11 @@ func (s *Server) handleDeleteProxy(c *gin.Context) {
 func (s *Server) handleEnableProxy(enabled bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		p, err := s.st.GetProxy(c.Param("id"))
-		if err != nil || p == nil {
+		if err != nil {
+			s.failInternal(c, err, "查询代理失败")
+			return
+		}
+		if p == nil {
 			fail(c, http.StatusNotFound, "not_found", "代理不存在")
 			return
 		}
@@ -280,11 +308,13 @@ func (s *Server) handleEnableProxy(enabled bool) gin.HandlerFunc {
 			return
 		}
 		if err := s.st.SetProxyEnabled(p.ID, enabled); err != nil {
-			fail(c, http.StatusInternalServerError, "db_error", "更新状态失败")
+			s.failInternal(c, err, "更新状态失败")
 			return
 		}
 		s.SyncPorts()
-		_ = s.mgr.Push(p.ClientID)
+		if err := s.mgr.Push(p.ClientID); err != nil {
+			s.logWarn(c, "下发代理配置失败", err, "op", "push_client", "client", p.ClientID)
+		}
 		action := "proxy.disable"
 		if enabled {
 			action = "proxy.enable"
@@ -297,16 +327,22 @@ func (s *Server) handleEnableProxy(enabled bool) gin.HandlerFunc {
 func (s *Server) handleApproveProxy(approval string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		p, err := s.st.GetProxy(c.Param("id"))
-		if err != nil || p == nil {
+		if err != nil {
+			s.failInternal(c, err, "查询代理失败")
+			return
+		}
+		if p == nil {
 			fail(c, http.StatusNotFound, "not_found", "代理不存在")
 			return
 		}
 		if err := s.st.SetProxyApproval(p.ID, approval); err != nil {
-			fail(c, http.StatusInternalServerError, "db_error", "更新审批状态失败")
+			s.failInternal(c, err, "更新审批状态失败")
 			return
 		}
 		s.SyncPorts()
-		_ = s.mgr.Push(p.ClientID)
+		if err := s.mgr.Push(p.ClientID); err != nil {
+			s.logWarn(c, "下发代理配置失败", err, "op", "push_client", "client", p.ClientID)
+		}
 		s.audit(c, "proxy.approve", "proxy", p.ID, "审批结果: "+approval+" / "+p.Name)
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}

@@ -1,0 +1,36 @@
+# golangci-lint configuration.
+#
+# NOTE/TODO: golangci-lint is NOT installed on the machine where this file was
+# authored, so the linter set below is intentionally minimal. It has been
+# verified to pass on the current tree by running the underlying tools directly:
+#   - gofmt       : clean (checked against LF-normalised sources; the git index
+#                   stores LF, which is what CI checks out)
+#   - govet       : `go vet ./...` exits 0
+#   - ineffassign : ineffassign v0.1.0 exits 0
+#
+# TODO: once a baseline `golangci-lint run ./...` is possible (in CI or on a dev
+# box with the binary installed), progressively enable these additional linters
+# and add narrowly-scoped `issues.exclude-rules` for each unavoidable existing
+# violation (each rule documented with a comment explaining the concrete case):
+#   - unused
+#   - staticcheck
+#   - errcheck
+#   - goimports
+#
+# DO NOT set `issues.exclude-use-default` to false: it would surface the entire
+# default exclusion set at once and break CI.
+
+run:
+  timeout: 5m
+
+linters:
+  disable-all: true
+  enable:
+    - govet
+    - gofmt
+    - ineffassign
+
+issues:
+  # Report every occurrence, not a truncated sample.
+  max-issues-per-linter: 0
+  max-same-issues: 0

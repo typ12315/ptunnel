@@ -1,0 +1,78 @@
+name: CI
+
+# Run on every push to any branch and on every pull request.
+on:
+  push:
+  pull_request:
+
+# Least privilege; no secrets are referenced anywhere in this workflow.
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go (format, vet, build, test, lint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          # go.mod pins `go 1.21`, so setup-go resolves this to the newest
+          # 1.21.x patch release. Fallback if go.mod is ever absent: '1.21.x'.
+          go-version-file: go.mod
+          # Populate and restore the Go module/build cache.
+          cache: true
+
+      - name: Check formatting (gofmt)
+        run: |
+          # gofmt must print nothing. Ignore the frontend's node_modules, if present.
+          unformatted="$(gofmt -l . | grep -v '^web/node_modules/' || true)"
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test (race)
+        run: go test -race -count=1 ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          # Pin an explicit, fixed linter version (no floating tag).
+          version: v1.59.1
+
+  # Separate job so the Go job is never blocked by an npm outage or a
+  # frontend-only failure. This job exists because web/package.json defines a
+  # `build` script (`vite build`).
+  frontend:
+    name: Frontend (build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build

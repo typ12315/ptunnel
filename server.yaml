@@ -13,6 +13,12 @@ server:
   tunnel_cert_hosts: ["localhost", "127.0.0.1"]
   # 可选 pprof 调试端口（默认关闭，未鉴权；建议只监听 127.0.0.1 或内网）
   # pprof_addr: 127.0.0.1:6060
+  # 管理台允许的跨域来源白名单（精确匹配完整 Origin，如 https://ops.example.com）
+  # 留空表示仅同源、不启用跨域；严禁填 "*" 或通配符，生产环境不允许非回环的明文 http 来源
+  cors_allowed_origins: []
+  # 管理面常规请求体大小上限（字节），默认 1048576（1 MiB）；<=0 表示不限制。
+  # 升级包上传端点不受此限制。超过上限时处理器读取 Body 会失败，由处理器返回相应错误。
+  max_request_body_bytes: 1048576
 
 storage:
   # 数据库驱动：sqlite（本地嵌入，零运维，默认）/ mysql（外部数据库）

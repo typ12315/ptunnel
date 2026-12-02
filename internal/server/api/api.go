@@ -17,6 +17,7 @@ import (
 	"ptunnel/internal/audit"
 	"ptunnel/internal/auth"
 	"ptunnel/internal/config"
+	"ptunnel/internal/httpx"
 	"ptunnel/internal/ops"
 	"ptunnel/internal/pki"
 	"ptunnel/internal/release"
@@ -101,7 +102,12 @@ func (s *Server) Handler() http.Handler { return s.router }
 // 隧道端口需要对公网开放，因此不能在这里挂载管理面接口。
 func (s *Server) ClientHandler() http.Handler {
 	r := gin.New()
-	r.Use(gin.Recovery())
+	// 公网端口同样需要 panic 恢复、请求 ID、访问日志与请求体限制；
+	// 不挂载安全头/跨域中间件，避免影响升级包下载等客户端行为。
+	r.Use(httpx.Recovery(s.log))
+	r.Use(httpx.RequestID())
+	r.Use(httpx.AccessLog(s.log))
+	r.Use(httpx.BodyLimit(s.cfg.Server.MaxRequestBodyBytes))
 	r.GET("/healthz", s.handleHealth)
 	api := r.Group("/api")
 	api.POST("/enroll", s.handleEnroll)
@@ -154,21 +160,31 @@ func (s *Server) SyncPorts() {
 
 func (s *Server) buildRouter() *gin.Engine {
 	r := gin.New()
-	r.Use(gin.Recovery())
-	r.Use(func(c *gin.Context) {
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("X-Frame-Options", "DENY")
-		c.Header("Referrer-Policy", "same-origin")
-		c.Next()
-	})
+	// 中间件按「最外层先行」的顺序注册：panic 恢复在最外层兜底，随后注入
+	// 请求 ID、记录访问日志、写入安全响应头，再处理跨域预检。
+	r.Use(httpx.Recovery(s.log))
+	r.Use(httpx.RequestID())
+	r.Use(httpx.AccessLog(s.log))
+	r.Use(httpx.SecurityHeaders())
+	r.Use(httpx.CORS(s.cfg.Server.CORSAllowedOrigins))
+
+	// 请求体上限不在 Engine 级别全局注册：升级包上传端点需要 200 MiB，
+	// 若被 1 MiB 的外层 MaxBytesReader 包裹，超限上传会先被外层拒绝。
+	bodyLimit := httpx.BodyLimit(s.cfg.Server.MaxRequestBodyBytes)
 
 	api := r.Group("/api")
-	api.POST("/auth/login", s.handleLogin)
-	api.POST("/enroll", s.handleEnroll)
-	api.POST("/client/cert/renew", s.handleRenewCert)
+	api.POST("/auth/login", bodyLimit, s.handleLogin)
+	api.POST("/enroll", bodyLimit, s.handleEnroll)
+	api.POST("/client/cert/renew", bodyLimit, s.handleRenewCert)
 
 	authed := api.Group("")
-	authed.Use(s.requireAuth())
+	authed.Use(s.requireAuth(), bodyLimit)
+
+	// 升级包上传单独成组：仍要求登录会话，但跳过常规请求体上限，
+	// 由 handleUploadRelease 内部按 maxReleaseSize 自行限制。
+	upload := api.Group("")
+	upload.Use(s.requireAuth())
+	upload.POST("/releases", s.handleUploadRelease)
 	{
 		authed.POST("/auth/logout", s.handleLogout)
 		authed.GET("/auth/me", s.handleMe)
@@ -186,7 +202,6 @@ func (s *Server) buildRouter() *gin.Engine {
 		authed.POST("/clients/:id/upgrade", s.handleUpgradeClient)
 
 		authed.GET("/releases", s.handleListReleases)
-		authed.POST("/releases", s.handleUploadRelease)
 		authed.DELETE("/releases/:id", s.handleDeleteRelease)
 
 		authed.GET("/proxies", s.handleListProxies)

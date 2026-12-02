@@ -46,6 +46,12 @@ type ServerConfig struct {
 		TunnelCertHosts []string `yaml:"tunnel_cert_hosts"`
 		// PProfAddr 可选的 pprof 调试监听地址（如 127.0.0.1:6060），留空不启动。
 		PProfAddr string `yaml:"pprof_addr"`
+		// CORSAllowedOrigins 管理台允许的跨域来源白名单（精确匹配完整 Origin）；
+		// 为空表示仅同源、不启用跨域。禁止 "*" 或通配符。
+		CORSAllowedOrigins []string `yaml:"cors_allowed_origins"`
+		// MaxRequestBodyBytes 管理面常规请求体大小上限（字节），默认 1 MiB；<=0 表示不限制。
+		// 升级包上传端点（POST /api/releases）不受此上限约束，由该处理器按自身限值校验。
+		MaxRequestBodyBytes int64 `yaml:"max_request_body_bytes"`
 	} `yaml:"server"`
 
 	Storage struct {
@@ -101,6 +107,11 @@ func DefaultServer() *ServerConfig {
 	c.Server.PublicBind = "0.0.0.0"
 	c.Server.PortRange = [2]int{20000, 30000}
 	c.Server.TunnelCertHosts = []string{"localhost", "127.0.0.1"}
+	// 跨域来源默认留空：仅同源访问管理台，不启用 CORS（中间件对空列表等效 no-op）。
+	c.Server.CORSAllowedOrigins = nil
+	// 管理面常规请求体默认上限 1 MiB，足以覆盖所有 JSON 接口；
+	// 升级包上传端点不受此限制（处理器自行按 200 MiB 上限校验）。
+	c.Server.MaxRequestBodyBytes = 1 << 20
 	c.Storage.DataDir = "./data"
 	c.Storage.Driver = "sqlite"
 	c.Storage.SQLitePath = ""
@@ -200,6 +211,9 @@ func (c *ServerConfig) Validate() error {
 	default:
 		return fmt.Errorf("audit.conn_log_mode 仅支持 full/sample/off")
 	}
+	// 跨域来源白名单与请求体上限都只在 HTTP 管理面生效，相关校验由
+	// httpx 包负责、由 cmd/ptunnel-server 在启动路径调用；此处不引入 HTTP 依赖，
+	// 以免 config 把 gin 传递链接入 ptunnel-client / ptunnel-user 二进制。
 	return nil
 }
 

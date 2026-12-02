@@ -2,6 +2,7 @@
 package portmgr
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -56,6 +57,9 @@ type Registry struct {
 	entries map[string]*entry
 	handler Handler
 	onState func(State)
+
+	// listen 是监听器工厂，默认 net.Listen；测试可注入慢速/失败实现。
+	listen func(network, address string) (net.Listener, error)
 }
 
 // New 创建端口注册表。
@@ -64,50 +68,119 @@ func New(handler Handler, onState func(State)) *Registry {
 		entries: map[string]*entry{},
 		handler: handler,
 		onState: onState,
+		listen:  net.Listen,
 	}
 }
 
 // Sync 将监听器对齐到期望配置，返回各代理的最终状态。
+//
+// 锁协议：r.mu 只保护快照与提交两段纯内存操作；阻塞的 net.Listen 与关闭旧
+// 监听器都在锁外执行。并发 Sync 各自监听后在提交阶段去重：若同一 ID 已被
+// 其它 Sync 登记，则关闭本次新建的多余监听器，因此同一 addr:port 最终只有
+// 一个监听器。Remove/CloseAll 只争用 r.mu，慢速监听不会拖住它们。
 func (r *Registry) Sync(list []Proxy) []State {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
+	// desired 以 ID 去重（后者覆盖前者），order 保留首次出现顺序以便稳定输出状态。
 	desired := make(map[string]Proxy, len(list))
+	order := make([]string, 0, len(list))
 	for _, p := range list {
+		if _, ok := desired[p.ID]; !ok {
+			order = append(order, p.ID)
+		}
 		desired[p.ID] = p
 	}
 
 	var states []State
+	var toClose []net.Listener
+	var needListen []Proxy
 
-	// 关闭不再需要或配置已变化的监听器
+	// 1) 快照：摘除不再需要或配置已变化的监听器，记录待关闭句柄。
+	r.mu.Lock()
 	for id, e := range r.entries {
 		want, ok := desired[id]
 		cur := e.current()
 		if !ok || want.BindAddr != cur.BindAddr || want.Port != cur.Port || want.Protocol != cur.Protocol {
-			_ = e.ln.Close()
+			toClose = append(toClose, e.ln)
 			delete(r.entries, id)
 			states = append(states, State{ProxyID: id, State: "idle"})
 		}
 	}
-
-	// 启动新增监听器
-	for id, p := range desired {
+	// 2) 仍在监听且配置未变的代理只更新元数据；其余收集为待监听项。
+	for _, id := range order {
+		p := desired[id]
 		if e, ok := r.entries[id]; ok {
-			// 仅更新元数据
 			pc := p
 			e.proxy.Store(&pc)
 			continue
 		}
-		ln, err := net.Listen("tcp", net.JoinHostPort(p.BindAddr, fmt.Sprintf("%d", p.Port)))
-		if err != nil {
-			states = append(states, State{ProxyID: id, State: "error", Msg: fmt.Sprintf("端口监听失败: %v", err)})
+		needListen = append(needListen, p)
+	}
+	r.mu.Unlock()
+
+	// 3) 锁外关闭旧监听器（可能阻塞）。
+	for _, ln := range toClose {
+		_ = ln.Close()
+	}
+
+	// 4) 锁外执行可能阻塞的监听。
+	type listenResult struct {
+		proxy Proxy
+		ln    net.Listener
+		err   error
+	}
+	listen := r.listen
+	if listen == nil {
+		listen = net.Listen
+	}
+	results := make([]listenResult, 0, len(needListen))
+	for _, p := range needListen {
+		ln, err := listen("tcp", net.JoinHostPort(p.BindAddr, fmt.Sprintf("%d", p.Port)))
+		results = append(results, listenResult{proxy: p, ln: ln, err: err})
+	}
+	resultByID := make(map[string]listenResult, len(results))
+	for _, res := range results {
+		resultByID[res.proxy.ID] = res
+	}
+
+	// 5) 提交：仅在锁内做内存变更，把成功创建的监听器登记进注册表。
+	r.mu.Lock()
+	var start []*entry
+	var closeLater []net.Listener
+	for _, id := range order {
+		if _, ok := r.entries[id]; ok {
+			// 防御性处理：若并发路径已登记监听器，丢弃本次新建的重复句柄。
+			if res, ok := resultByID[id]; ok && res.ln != nil {
+				closeLater = append(closeLater, res.ln)
+			}
+			states = append(states, State{ProxyID: id, State: "listening"})
 			continue
 		}
-		e := &entry{ln: ln}
-		pc := p
+		res, ok := resultByID[id]
+		if !ok {
+			// 监听期间该代理已被并发 Remove/CloseAll 摘除，且本次无需新建监听。
+			states = append(states, State{ProxyID: id, State: "idle"})
+			continue
+		}
+		if res.ln != nil && res.err != nil {
+			closeLater = append(closeLater, res.ln)
+		}
+		if res.err != nil {
+			states = append(states, State{ProxyID: id, State: "error", Msg: fmt.Sprintf("端口监听失败: %v", res.err)})
+			continue
+		}
+		e := &entry{ln: res.ln}
+		pc := desired[id]
 		e.proxy.Store(&pc)
 		r.entries[id] = e
 		states = append(states, State{ProxyID: id, State: "listening", Msg: ""})
+		start = append(start, e)
+	}
+	r.mu.Unlock()
+
+	// 6) 锁外关闭未提交的多余监听器，并启动 accept 循环（启动 goroutine 不阻塞）。
+	for _, ln := range closeLater {
+		_ = ln.Close()
+	}
+	for _, e := range start {
 		go r.acceptLoop(e)
 	}
 	return states
@@ -210,20 +283,21 @@ func (r *Registry) acceptLoop(e *entry) {
 	for {
 		c, err := e.ln.Accept()
 		if err != nil {
-			// 临时性错误（如文件描述符耗尽）退避重试，避免监听器被静默放弃
-			if ne, ok := err.(net.Error); ok && ne.Temporary() {
-				if backoff == 0 {
-					backoff = 5 * time.Millisecond
-				} else {
-					backoff *= 2
-				}
-				if backoff > time.Second {
-					backoff = time.Second
-				}
-				time.Sleep(backoff)
-				continue
+			// 监听器已关闭（CloseAll / Remove / 配置热更新）时静默退出。
+			if errors.Is(err, net.ErrClosed) {
+				return
 			}
-			return
+			// 其它错误（如文件描述符瞬时耗尽）退避重试，避免监听器被静默放弃。
+			if backoff == 0 {
+				backoff = 5 * time.Millisecond
+			} else {
+				backoff *= 2
+			}
+			if backoff > time.Second {
+				backoff = time.Second
+			}
+			time.Sleep(backoff)
+			continue
 		}
 		backoff = 0
 		p := e.current()

@@ -110,3 +110,52 @@ func TestInvalidPortRange(t *testing.T) {
 		t.Fatal("非法端口范围应报错")
 	}
 }
+
+// TestServerCORSAndBodyLimit 覆盖跨域白名单与请求体上限的默认值与解析。
+// 白名单合法性校验在 httpx 包（见 httpx.TestValidateCORSOrigins），由服务端启动路径调用，
+// 因此不放在 config 包内，避免 config 传递依赖 gin。
+func TestServerCORSAndBodyLimit(t *testing.T) {
+	t.Run("默认值：跨域留空、请求体 1 MiB", func(t *testing.T) {
+		cfg, err := LoadServer(filepath.Join(t.TempDir(), "missing.yaml"))
+		if err != nil {
+			t.Fatalf("加载默认配置失败: %v", err)
+		}
+		if len(cfg.Server.CORSAllowedOrigins) != 0 {
+			t.Fatalf("默认跨域白名单应为空，实际 %v", cfg.Server.CORSAllowedOrigins)
+		}
+		if cfg.Server.MaxRequestBodyBytes != 1<<20 {
+			t.Fatalf("默认请求体上限应为 1 MiB，实际 %d", cfg.Server.MaxRequestBodyBytes)
+		}
+	})
+
+	write := func(t *testing.T, corsYAML string) string {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "server.yaml")
+		body := "server:\n  tunnel_addr: 127.0.0.1:18443\n  admin_addr: 127.0.0.1:19443\n" + corsYAML
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("允许 https 来源", func(t *testing.T) {
+		cfg, err := LoadServer(write(t, "  cors_allowed_origins: [\"https://ops.example.com\"]\n"))
+		if err != nil {
+			t.Fatalf("合法 https 来源不应报错: %v", err)
+		}
+		if len(cfg.Server.CORSAllowedOrigins) != 1 {
+			t.Fatalf("跨域白名单解析异常: %v", cfg.Server.CORSAllowedOrigins)
+		}
+	})
+
+	t.Run("显式 0 禁用请求体限制", func(t *testing.T) {
+		cfg, err := LoadServer(write(t, "  max_request_body_bytes: 0\n"))
+		if err != nil {
+			t.Fatalf("加载配置失败: %v", err)
+		}
+		if cfg.Server.MaxRequestBodyBytes != 0 {
+			t.Fatalf("显式 0 应表示不限制，实际 %d", cfg.Server.MaxRequestBodyBytes)
+		}
+	})
+}

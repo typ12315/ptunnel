@@ -44,7 +44,7 @@ func connFilterFrom(c *gin.Context) store.ConnFilter {
 func (s *Server) handleListConnections(c *gin.Context) {
 	items, total, err := s.st.ListConnLogs(connFilterFrom(c))
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询连接审计失败")
+		s.failInternal(c, err, "查询连接审计失败")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": total})
@@ -53,7 +53,7 @@ func (s *Server) handleListConnections(c *gin.Context) {
 func (s *Server) handleActiveConnections(c *gin.Context) {
 	items, err := s.st.ActiveConnLogs(500)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询活跃连接失败")
+		s.failInternal(c, err, "查询活跃连接失败")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
@@ -63,7 +63,7 @@ func (s *Server) handleGetConnLog(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	item, err := s.st.GetConnLog(id)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询失败")
+		s.failInternal(c, err, "查询失败")
 		return
 	}
 	if item == nil {
@@ -90,7 +90,11 @@ func (s *Server) handleExportConnections(c *gin.Context) {
 	for page := 1; page <= 200 && exported < 100000; page++ {
 		f.Page = page
 		items, _, err := s.st.ListConnLogs(f)
-		if err != nil || len(items) == 0 {
+		if err != nil {
+			s.logWarn(c, "导出连接审计中断", err, "op", "export_conn_logs", "page", page)
+			break
+		}
+		if len(items) == 0 {
 			break
 		}
 		for _, it := range items {
@@ -135,7 +139,7 @@ func (s *Server) handleDeleteConnections(c *gin.Context) {
 	for {
 		n, err := s.st.DeleteConnLogsBefore(*before, 5000)
 		if err != nil {
-			fail(c, http.StatusInternalServerError, "db_error", "清理失败")
+			s.failInternal(c, err, "清理失败")
 			return
 		}
 		total += n
@@ -152,7 +156,7 @@ func (s *Server) handleListAudit(c *gin.Context) {
 	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
 	items, total, err := s.st.ListAudit(c.Query("action"), c.Query("actor"), page, size)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询操作审计失败")
+		s.failInternal(c, err, "查询操作审计失败")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": total})
@@ -161,13 +165,16 @@ func (s *Server) handleListAudit(c *gin.Context) {
 func (s *Server) handleOverview(c *gin.Context) {
 	clients, err := s.st.ListClients()
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询失败")
+		s.failInternal(c, err, "查询失败")
 		return
 	}
 	online := s.mgr.Count()
 	pending := 0
 	for _, cl := range clients {
-		proxies, _ := s.st.ListProxies(cl.ID)
+		proxies, err := s.st.ListProxies(cl.ID)
+		if err != nil {
+			s.logWarn(c, "查询客户端代理失败", err, "op", "list_proxies", "client", cl.ID)
+		}
 		for _, p := range proxies {
 			if p.Approval == "pending" {
 				pending++
@@ -185,7 +192,10 @@ func (s *Server) handleOverview(c *gin.Context) {
 	}
 	startOfDay := time.Now()
 	startOfDay = time.Date(startOfDay.Year(), startOfDay.Month(), startOfDay.Day(), 0, 0, 0, 0, startOfDay.Location())
-	todayConns, todayIn, todayOut, _ := s.st.SumSince(startOfDay)
+	todayConns, todayIn, todayOut, err := s.st.SumSince(startOfDay)
+	if err != nil {
+		s.logWarn(c, "统计当日流量失败", err, "op", "sum_since")
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"clients_total":   len(clients),
@@ -217,7 +227,7 @@ func (s *Server) handleSeries(c *gin.Context) {
 	from := to.Add(-time.Duration(hours) * time.Hour)
 	points, err := s.st.TrafficSeries(c.Query("proxy_id"), from, to, 5*time.Minute)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询流量曲线失败")
+		s.failInternal(c, err, "查询流量曲线失败")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": points})

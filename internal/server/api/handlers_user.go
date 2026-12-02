@@ -62,7 +62,11 @@ func (s *Server) HandleUserStream(clientID, remoteAddr string, stream net.Conn) 
 	_ = stream.SetReadDeadline(time.Time{})
 
 	ok, err := s.st.HasGrant(clientID, proxyID)
-	if err != nil || !ok {
+	if err != nil {
+		s.log.Warn("查询用户端授权失败", "client", clientID, "proxy", proxyID, "remote", remoteAddr, "err", err)
+		return
+	}
+	if !ok {
 		s.log.Warn("用户端请求未授权的代理", "client", clientID, "proxy", proxyID, "remote", remoteAddr)
 		return
 	}
@@ -72,7 +76,11 @@ func (s *Server) HandleUserStream(clientID, remoteAddr string, stream net.Conn) 
 		return
 	}
 	cl, err := s.st.GetClient(clientID)
-	if err != nil || cl == nil {
+	if err != nil {
+		s.log.Warn("查询用户端信息失败", "client", clientID, "err", err)
+		return
+	}
+	if cl == nil {
 		return
 	}
 
@@ -126,7 +134,7 @@ func (s *Server) handleGetProxyGrants(c *gin.Context) {
 	id := c.Param("id")
 	p, err := s.st.GetProxy(id)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询代理失败")
+		s.failInternal(c, err, "查询代理失败")
 		return
 	}
 	if p == nil {
@@ -135,7 +143,7 @@ func (s *Server) handleGetProxyGrants(c *gin.Context) {
 	}
 	ids, err := s.st.ListGrantProxyIDs(id)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询授权失败")
+		s.failInternal(c, err, "查询授权失败")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"client_ids": ids})
@@ -149,7 +157,11 @@ type setGrantsReq struct {
 func (s *Server) handlePutProxyGrants(c *gin.Context) {
 	id := c.Param("id")
 	p, err := s.st.GetProxy(id)
-	if err != nil || p == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询代理失败")
+		return
+	}
+	if p == nil {
 		fail(c, http.StatusNotFound, "not_found", "代理不存在")
 		return
 	}
@@ -166,7 +178,7 @@ func (s *Server) handlePutProxyGrants(c *gin.Context) {
 		}
 		cl, err := s.st.GetClient(cid)
 		if err != nil {
-			fail(c, http.StatusInternalServerError, "db_error", "查询用户端失败")
+			s.failInternal(c, err, "查询用户端失败")
 			return
 		}
 		if cl == nil || cl.Kind != "user" {
@@ -179,11 +191,11 @@ func (s *Server) handlePutProxyGrants(c *gin.Context) {
 
 	before, err := s.st.ListGrantProxyIDs(id)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询授权失败")
+		s.failInternal(c, err, "查询授权失败")
 		return
 	}
 	if err := s.st.SetGrants(id, cleaned); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "保存授权失败")
+		s.failInternal(c, err, "保存授权失败")
 		return
 	}
 
@@ -199,11 +211,15 @@ func (s *Server) handlePutProxyGrants(c *gin.Context) {
 	}
 	// 受影响的用户端（新增 + 移除）都重新下发授权
 	for _, cid := range before {
-		_ = s.mgr.PushUserGrants(cid)
+		if err := s.mgr.PushUserGrants(cid); err != nil {
+			s.logWarn(c, "下发用户端授权失败", err, "op", "push_user_grants", "client", cid)
+		}
 	}
 	for _, cid := range cleaned {
 		if !containsStr(before, cid) {
-			_ = s.mgr.PushUserGrants(cid)
+			if err := s.mgr.PushUserGrants(cid); err != nil {
+				s.logWarn(c, "下发用户端授权失败", err, "op", "push_user_grants", "client", cid)
+			}
 		}
 	}
 
@@ -215,13 +231,17 @@ func (s *Server) handlePutProxyGrants(c *gin.Context) {
 func (s *Server) handleGetClientGrants(c *gin.Context) {
 	id := c.Param("id")
 	cl, err := s.st.GetClient(id)
-	if err != nil || cl == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if cl == nil {
 		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
 		return
 	}
 	list, err := s.st.ListGrantsByClient(id)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询授权失败")
+		s.failInternal(c, err, "查询授权失败")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": list})

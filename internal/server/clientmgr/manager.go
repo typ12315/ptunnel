@@ -46,7 +46,14 @@ type Session struct {
 	lastPong   atomic.Int64
 	closed     chan struct{}
 	closeOnce  sync.Once
+
+	// reasonMu 保护 kickReason：closeWithReason 可能由心跳、踢下线、替换、移除等
+	// 多个协程并发调用，而控制流协程会同时读取，必须同步访问。
+	reasonMu   sync.Mutex
 	kickReason string
+
+	// streamSem 限定单会话同时运行的数据流处理协程数量，避免按请求无界增长。
+	streamSem chan struct{}
 }
 
 // Manager 在线会话管理器。
@@ -65,6 +72,9 @@ type Manager struct {
 	UserStream func(clientID, remoteAddr string, c net.Conn)
 }
 
+// defaultMaxStreamsPerClient 单客户端并发流上限兜底值，避免配置缺失时无界增长。
+const defaultMaxStreamsPerClient = 4096
+
 // New 创建会话管理器。
 func New(st *store.Store, logger *slog.Logger, opts Options) *Manager {
 	if opts.Heartbeat <= 0 {
@@ -74,7 +84,7 @@ func New(st *store.Store, logger *slog.Logger, opts Options) *Manager {
 		opts.IdleTimeout = 5 * time.Minute
 	}
 	if opts.MaxStreams <= 0 {
-		opts.MaxStreams = 4096
+		opts.MaxStreams = defaultMaxStreamsPerClient
 	}
 	if opts.HandshakeTimeout <= 0 {
 		opts.HandshakeTimeout = 10 * time.Second
@@ -83,6 +93,18 @@ func New(st *store.Store, logger *slog.Logger, opts Options) *Manager {
 		opts.PublicBind = "0.0.0.0"
 	}
 	return &Manager{st: st, log: logger, opts: opts, sessions: map[string]*Session{}, upgrades: map[string]*UpgradeState{}}
+}
+
+// streamLimit 计算单会话允许的并发数据流上限，始终返回正数。
+func (m *Manager) streamLimit() int {
+	limit := m.opts.MaxStreams
+	if m.opts.MaxConnsPerClient > 0 && (limit <= 0 || m.opts.MaxConnsPerClient < limit) {
+		limit = m.opts.MaxConnsPerClient
+	}
+	if limit <= 0 {
+		limit = defaultMaxStreamsPerClient
+	}
+	return limit
 }
 
 // PeerClientID 从 TLS 连接状态中取出客户端 ID（证书 CN）。
@@ -175,6 +197,7 @@ func (m *Manager) Attach(conn net.Conn) error {
 		mux:        muxSession,
 		ctrl:       ctrl,
 		closed:     make(chan struct{}),
+		streamSem:  make(chan struct{}, m.streamLimit()),
 	}
 	sess.lastPong.Store(time.Now().UnixMilli())
 	m.install(sess)
@@ -205,8 +228,8 @@ func (m *Manager) Attach(conn net.Conn) error {
 		_ = ctrlStream.SetReadDeadline(time.Now().Add(m.opts.Heartbeat * 4))
 		msgType, payload, err := ctrl.Receive()
 		if err != nil {
-			if sess.kickReason != "" {
-				m.log.Info("客户端被踢下线", "client", client.Name, "reason", sess.kickReason)
+			if reason := sess.Reason(); reason != "" {
+				m.log.Info("客户端被踢下线", "client", client.Name, "reason", reason)
 			}
 			// 在线状态统一由 remove 处理，避免旧会话回写覆盖新会话的 online 状态
 			return nil
@@ -282,6 +305,7 @@ func (m *Manager) awaitStream(sess *yamux.Session) (net.Conn, error) {
 		s   net.Conn
 		err error
 	}
+	// 缓冲为 1：超时分支不再接收时，接收协程也不会永久阻塞在发送上。
 	ch := make(chan result, 1)
 	go func() {
 		s, err := sess.AcceptStream()
@@ -291,21 +315,55 @@ func (m *Manager) awaitStream(sess *yamux.Session) (net.Conn, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case r := <-ch:
-		return r.s, r.err
-	case <-time.After(timeout):
+		if r.err != nil {
+			return nil, r.err
+		}
+		return r.s, nil
+	case <-timer.C:
+		// 握手超时说明会话已不可用：关闭 yamux 会话以解除 AcceptStream 的阻塞，
+		// 否则接收协程会一直挂起到会话销毁；同时回收迟到或已被接收的流，避免泄漏。
+		_ = sess.Close()
+		select {
+		case r := <-ch:
+			// 注意：失败时 yamux 可能返回带类型的 nil *Stream，需同时判断 err 与连接。
+			if r.err == nil && r.s != nil {
+				_ = r.s.Close()
+			}
+		case <-time.After(time.Second):
+		}
 		return nil, fmt.Errorf("等待控制流超时")
 	}
 }
 
 func (s *Session) closeWithReason(reason string) {
 	s.closeOnce.Do(func() {
-		s.kickReason = reason
+		s.setReason(reason)
 		close(s.closed)
-		_ = s.ctrl.Close()
-		_ = s.mux.Close()
+		if s.ctrl != nil {
+			_ = s.ctrl.Close()
+		}
+		if s.mux != nil {
+			_ = s.mux.Close()
+		}
 	})
+}
+
+// setReason 记录下线原因；与控制流协程的读取通过互斥锁同步。
+func (s *Session) setReason(reason string) {
+	s.reasonMu.Lock()
+	s.kickReason = reason
+	s.reasonMu.Unlock()
+}
+
+// Reason 返回会话下线原因，未关闭时为空字符串。
+func (s *Session) Reason() string {
+	s.reasonMu.Lock()
+	defer s.reasonMu.Unlock()
+	return s.kickReason
 }
 
 func (m *Manager) heartbeat(s *Session, stop <-chan struct{}) {
@@ -547,6 +605,11 @@ func (m *Manager) PushUserGrants(clientID string) error {
 
 // acceptUserStreams 接收用户端主动打开的数据流，交给回调处理。
 func (m *Manager) acceptUserStreams(s *Session) {
+	limit := m.streamLimit()
+	if s.streamSem == nil {
+		// 兜底初始化；正常情况下 Attach 已按配置创建。
+		s.streamSem = make(chan struct{}, limit)
+	}
 	for {
 		stream, err := s.mux.AcceptStream()
 		if err != nil {
@@ -562,16 +625,18 @@ func (m *Manager) acceptUserStreams(s *Session) {
 			_ = stream.Close()
 			continue
 		}
-		limit := m.opts.MaxStreams
-		if m.opts.MaxConnsPerClient > 0 && (limit <= 0 || m.opts.MaxConnsPerClient < limit) {
-			limit = m.opts.MaxConnsPerClient
-		}
-		if limit > 0 && s.streams.Add(1) > int64(limit) {
-			s.streams.Add(-1)
+		// 用带缓冲信号量限定单会话同时运行的处理协程数量，达到上限时显式拒绝新流
+		// 并记录日志，避免按请求无界增长；只丢弃数据流，不影响控制会话。
+		select {
+		case s.streamSem <- struct{}{}:
+		default:
+			m.log.Warn("用户端并发数据流已达上限，拒绝新流", "client", s.ClientID, "limit", limit)
 			_ = stream.Close()
 			continue
 		}
+		s.streams.Add(1)
 		go func(st net.Conn) {
+			defer func() { <-s.streamSem }()
 			defer s.streams.Add(-1)
 			m.UserStream(s.ClientID, s.RemoteAddr, st)
 		}(stream)
@@ -645,10 +710,7 @@ func (m *Manager) OpenStream(clientID, proxyID, srcAddr string, timeout time.Dur
 		return nil, fmt.Errorf("客户端不在线")
 	}
 	// 并发流上限：取 max_streams_per_client 与 max_conns_per_client 的较小值
-	limit := m.opts.MaxStreams
-	if m.opts.MaxConnsPerClient > 0 && (limit <= 0 || m.opts.MaxConnsPerClient < limit) {
-		limit = m.opts.MaxConnsPerClient
-	}
+	limit := m.streamLimit()
 	if limit > 0 && s.streams.Add(1) > int64(limit) {
 		s.streams.Add(-1)
 		return nil, fmt.Errorf("客户端并发连接数已达上限 %d", limit)

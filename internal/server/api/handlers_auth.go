@@ -46,7 +46,7 @@ func (s *Server) handleLogin(c *gin.Context) {
 
 	user, err := s.st.GetUserByName(req.Username)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询用户失败")
+		s.failInternal(c, err, "查询用户失败")
 		return
 	}
 	if user == nil || !auth.VerifyPassword(user.PasswordHash, req.Password) {
@@ -126,7 +126,12 @@ func (s *Server) handleChangePassword(c *gin.Context) {
 	}
 	sess := currentSession(c)
 	user, err := s.st.GetUserByName(sess.Username)
-	if err != nil || user == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询用户失败")
+		return
+	}
+	if user == nil {
+		s.log.Error("当前会话用户不存在", "request_id", reqIDOrDash(c), "user", sess.Username)
 		fail(c, http.StatusInternalServerError, "db_error", "查询用户失败")
 		return
 	}
@@ -136,11 +141,11 @@ func (s *Server) handleChangePassword(c *gin.Context) {
 	}
 	hash, err := auth.HashPassword(req.NewPassword)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "hash_failed", "生成口令哈希失败")
+		s.failInternalWith(c, http.StatusInternalServerError, "hash_failed", "生成口令哈希失败", err, "op", "hash_password")
 		return
 	}
 	if err := s.st.UpdateUserPassword(user.Username, hash); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "保存口令失败")
+		s.failInternal(c, err, "保存口令失败")
 		return
 	}
 	s.sess.RevokeUser(user.ID)
@@ -168,7 +173,7 @@ func (s *Server) handleEnroll(c *gin.Context) {
 	hash := auth.TokenHash(strings.TrimSpace(req.Token))
 	client, err := s.st.FindClientByTokenHash(hash)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询客户端失败")
+		s.failInternal(c, err, "查询客户端失败")
 		return
 	}
 	if client == nil {
@@ -185,15 +190,15 @@ func (s *Server) handleEnroll(c *gin.Context) {
 	}
 	certPEM, serial, notAfter, err := s.ca.IssueClientCert([]byte(req.CSR), client.ID, clientCertTTL)
 	if err != nil {
-		fail(c, http.StatusBadRequest, "invalid_csr", "签发证书失败: "+err.Error())
+		s.failInternalWith(c, http.StatusBadRequest, "invalid_csr", "证书请求无效，签发客户端证书失败", err, "op", "issue_client_cert", "client", client.ID)
 		return
 	}
 	if err := s.st.SetClientCert(client.ID, serial, notAfter); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "保存证书信息失败")
+		s.failInternal(c, err, "保存证书信息失败")
 		return
 	}
 	if err := s.st.ClearClientToken(client.ID); err != nil {
-		s.log.Warn("清除注册令牌失败", "err", err)
+		s.logWarn(c, "清除注册令牌失败", err, "op", "clear_client_token", "client", client.ID)
 	}
 	s.st.SetClientSeen(client.ID, req.Version, req.OS, req.Arch, c.ClientIP())
 	s.audit(c, "client.enroll", "client", client.ID, "客户端完成证书注册: "+client.Name)
@@ -218,7 +223,11 @@ func (s *Server) handleRenewCert(c *gin.Context) {
 	}
 	cn := c.Request.TLS.PeerCertificates[0].Subject.CommonName
 	client, err := s.st.GetClient(cn)
-	if err != nil || client == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if client == nil {
 		fail(c, http.StatusUnauthorized, "unknown_client", "客户端不存在")
 		return
 	}
@@ -233,11 +242,11 @@ func (s *Server) handleRenewCert(c *gin.Context) {
 	}
 	certPEM, serial, notAfter, err := s.ca.IssueClientCert([]byte(req.CSR), cn, clientCertTTL)
 	if err != nil {
-		fail(c, http.StatusBadRequest, "invalid_csr", "签发证书失败: "+err.Error())
+		s.failInternalWith(c, http.StatusBadRequest, "invalid_csr", "证书请求无效，签发客户端证书失败", err, "op", "issue_client_cert", "client", client.ID)
 		return
 	}
 	if err := s.st.SetClientCert(client.ID, serial, notAfter); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "保存证书信息失败")
+		s.failInternal(c, err, "保存证书信息失败")
 		return
 	}
 	s.audit(c, "client.cert_renew", "client", client.ID, "")

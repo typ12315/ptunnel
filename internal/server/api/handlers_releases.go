@@ -22,7 +22,7 @@ var (
 func (s *Server) handleListReleases(c *gin.Context) {
 	list, err := s.st.ListReleases()
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询升级包失败")
+		s.failInternal(c, err, "查询升级包失败")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": list, "total": len(list)})
@@ -53,7 +53,7 @@ func (s *Server) handleUploadRelease(c *gin.Context) {
 		return
 	}
 	if existing, err := s.st.FindRelease(version, osName, arch); err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询升级包失败")
+		s.failInternal(c, err, "查询升级包失败")
 		return
 	} else if existing != nil {
 		fail(c, http.StatusConflict, "release_exists", "该版本在该平台已存在，请先删除旧包")
@@ -61,14 +61,15 @@ func (s *Server) handleUploadRelease(c *gin.Context) {
 	}
 	src, err := fh.Open()
 	if err != nil {
-		fail(c, http.StatusBadRequest, "invalid_file", "读取上传文件失败")
+		s.failInternalWith(c, http.StatusBadRequest, "invalid_file", "读取上传文件失败", err, "op", "open_upload")
 		return
 	}
 	defer src.Close()
 
 	rel, err := s.rel.Save(src, fh.Filename, version, osName, arch, strings.TrimSpace(c.PostForm("note")))
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "save_failed", "保存升级包失败: "+err.Error())
+		s.failInternalWith(c, http.StatusInternalServerError, "save_failed", "保存升级包失败", err,
+			"op", "save_release", "version", version, "os", osName, "arch", arch)
 		return
 	}
 	s.audit(c, "release.upload", "release", rel.ID,
@@ -79,7 +80,7 @@ func (s *Server) handleUploadRelease(c *gin.Context) {
 func (s *Server) handleDeleteRelease(c *gin.Context) {
 	rel, err := s.st.GetRelease(c.Param("id"))
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询升级包失败")
+		s.failInternal(c, err, "查询升级包失败")
 		return
 	}
 	if rel == nil {
@@ -87,7 +88,8 @@ func (s *Server) handleDeleteRelease(c *gin.Context) {
 		return
 	}
 	if err := s.rel.Delete(rel); err != nil {
-		fail(c, http.StatusInternalServerError, "delete_failed", "删除升级包失败: "+err.Error())
+		s.failInternalWith(c, http.StatusInternalServerError, "delete_failed", "删除升级包失败", err,
+			"op", "delete_release", "release", rel.ID)
 		return
 	}
 	s.audit(c, "release.delete", "release", rel.ID, "删除客户端升级包: "+rel.Version+" "+rel.OS+"/"+rel.Arch)
@@ -97,7 +99,11 @@ func (s *Server) handleDeleteRelease(c *gin.Context) {
 // handleUpgradeClient 向指定客户端下发升级指令。
 func (s *Server) handleUpgradeClient(c *gin.Context) {
 	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil || cl == nil {
+	if err != nil {
+		s.failInternal(c, err, "查询客户端失败")
+		return
+	}
+	if cl == nil {
 		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
 		return
 	}
@@ -107,7 +113,7 @@ func (s *Server) handleUpgradeClient(c *gin.Context) {
 	}
 	best, err := s.rel.Best(cl.OS, cl.Arch)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询升级包失败")
+		s.failInternal(c, err, "查询升级包失败")
 		return
 	}
 	if best == nil {
@@ -126,7 +132,8 @@ func (s *Server) handleUpgradeClient(c *gin.Context) {
 		SHA256:  best.SHA256,
 	}
 	if err := s.mgr.SendUpgrade(cl.ID, up); err != nil {
-		fail(c, http.StatusConflict, "send_failed", "下发升级指令失败: "+err.Error())
+		s.failInternalWith(c, http.StatusConflict, "send_failed", "下发升级指令失败，请确认客户端在线", err,
+			"op", "send_upgrade", "client", cl.ID)
 		return
 	}
 	s.audit(c, "client.upgrade", "client", cl.ID,
@@ -147,7 +154,7 @@ func (s *Server) handleDownloadArtifact(c *gin.Context) {
 	}
 	cl, err := s.st.GetClient(cn)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询客户端失败")
+		s.failInternal(c, err, "查询客户端失败")
 		return
 	}
 	if cl == nil || !cl.Enabled || cl.RevokedAt != nil {
@@ -156,7 +163,7 @@ func (s *Server) handleDownloadArtifact(c *gin.Context) {
 	}
 	best, err := s.rel.Best(cl.OS, cl.Arch)
 	if err != nil {
-		fail(c, http.StatusInternalServerError, "db_error", "查询升级包失败")
+		s.failInternal(c, err, "查询升级包失败")
 		return
 	}
 	if best == nil {

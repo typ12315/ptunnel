@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -27,10 +28,18 @@ func (s *Server) handleListSQLLogs(c *gin.Context) {
 	f.Page, _ = strconv.Atoi(c.DefaultQuery("page", "1"))
 	f.Size, _ = strconv.Atoi(c.DefaultQuery("size", "50"))
 
+	// 日期格式属于用户输入，先做校验，避免把底层解析错误透给前端
+	if d := strings.TrimSpace(f.Date); d != "" {
+		if _, err := time.Parse("2006-01-02", d); err != nil {
+			fail(c, http.StatusBadRequest, "invalid_query", "日期格式应为 YYYY-MM-DD")
+			return
+		}
+	}
+
 	s.sqlw.Flush() // 让当天刚写入的语句立即可查
 	items, total, err := s.sqlw.List(f)
 	if err != nil {
-		fail(c, http.StatusBadRequest, "invalid_query", "查询失败: "+err.Error())
+		s.failInternal(c, err, "查询 SQL 审计失败")
 		return
 	}
 	date := strings.TrimSpace(f.Date)
