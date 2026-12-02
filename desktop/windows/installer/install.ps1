@@ -1,7 +1,8 @@
 # PortTunnel for Windows - per-user installer (no admin required).
 # Usage:
+#   wscript.exe install.vbs
+#   wscript.exe install.vbs -NoAutoStart -NoLaunch
 #   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
-#   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -NoAutoStart -NoLaunch
 #
 # Installs into %LOCALAPPDATA%\Programs\Ptunnel, creates a Start Menu shortcut,
 # registers the tray shell in HKCU Run (unless -NoAutoStart) and adds an entry
@@ -93,7 +94,7 @@ $readme = Join-Path $here "README.txt"
 if (Test-Path -LiteralPath $readme) {
     Copy-Item -LiteralPath $readme -Destination (Join-Path $InstallDir "README.txt") -Force
 }
-foreach ($scriptName in @("uninstall.ps1", "uninstall.cmd")) {
+foreach ($scriptName in @("uninstall.ps1", "uninstall.vbs")) {
     $scriptPath = Join-Path $here $scriptName
     if (Test-Path -LiteralPath $scriptPath) {
         Copy-Item -LiteralPath $scriptPath -Destination (Join-Path $InstallDir $scriptName) -Force
@@ -123,7 +124,9 @@ if ($NoAutoStart) {
 
 Write-Step "Registering uninstall entry"
 New-Item -Path $uninstallKey -Force | Out-Null
-$uninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`""
+# Use the silent VBS launcher so the Windows "Apps & features" entry does not
+# open a PowerShell console window.
+$uninstallString = "wscript.exe //B `"$InstallDir\uninstall.vbs`""
 $quietUninstallString = "$uninstallString -Quiet"
 $version = (Get-Item -LiteralPath $shellExe).VersionInfo.FileVersion
 Set-ItemProperty -Path $uninstallKey -Name "DisplayName" -Value "PortTunnel"

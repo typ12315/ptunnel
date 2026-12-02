@@ -1,7 +1,8 @@
 # PortTunnel for Windows - per-user uninstaller.
 # Usage:
+#   wscript.exe uninstall.vbs
+#   wscript.exe uninstall.vbs -KeepConfig
 #   powershell -NoProfile -ExecutionPolicy Bypass -File uninstall.ps1
-#   powershell -NoProfile -ExecutionPolicy Bypass -File uninstall.ps1 -KeepConfig -Quiet
 #
 # Removes the tray shell, the Go sidecar, the HKCU Run entry, the Start Menu
 # shortcut and the "Apps & features" entry. Configuration and logs under
@@ -55,8 +56,19 @@ if (Test-Path -LiteralPath $InstallDir) {
     } catch {
         Write-Warning "Could not remove $InstallDir yet: $($_.Exception.Message)"
         Write-Warning "A background command will finish the removal in a few seconds."
-        $quoted = '"' + $InstallDir + '"'
-        Start-Process -WindowStyle Hidden -FilePath "cmd.exe" -ArgumentList "/c", "timeout /t 2 >nul & rmdir /s /q $quoted"
+        # The running PowerShell/VBScript may still hold a handle inside the
+        # install directory. Write a tiny cleanup script to %TEMP% so cmd can
+        # remove the directory after this process exits. -WindowStyle Hidden
+        # keeps the helper from flashing a console window.
+        $cleanup = Join-Path $env:TEMP ("ptunnel-cleanup-" + [guid]::NewGuid().ToString("N") + ".cmd")
+        $cleanupLines = @(
+            "@echo off",
+            "timeout /t 2 /nobreak >nul 2>&1",
+            "rmdir /s /q `"$InstallDir`" >nul 2>&1",
+            "del `"%~f0`" >nul 2>&1"
+        )
+        Set-Content -LiteralPath $cleanup -Value $cleanupLines -Encoding Default
+        Start-Process -WindowStyle Hidden -WorkingDirectory $env:TEMP -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList @("/c", "`"$cleanup`"") | Out-Null
     }
 }
 
