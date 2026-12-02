@@ -2,6 +2,8 @@
 package userconsole
 
 import (
+	"context"
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"log/slog"
@@ -19,14 +21,15 @@ var assets embed.FS
 
 // Server 内置控制台 HTTP 服务。
 type Server struct {
-	ag  *useragent.Agent
-	dir string // 配置目录（用于“打开配置目录”）
-	log *slog.Logger
+	ag    *useragent.Agent
+	dir   string // 配置目录（用于“打开配置目录”）
+	log   *slog.Logger
+	token string // 本机控制台访问令牌
 }
 
-// New 创建控制台。
-func New(ag *useragent.Agent, configDir string, logger *slog.Logger) *Server {
-	return &Server{ag: ag, dir: configDir, log: logger}
+// New 创建控制台；token 为本机访问 /api/ 所需的令牌。
+func New(ag *useragent.Agent, configDir string, logger *slog.Logger, token string) *Server {
+	return &Server{ag: ag, dir: configDir, log: logger, token: token}
 }
 
 // Handler 返回控制台的路由。
@@ -37,6 +40,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/reconnect", s.handleReconnect)
 	mux.HandleFunc("/api/open-dir", s.handleOpenDir)
+	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("/api/update/apply", s.handleUpdateApply)
 	mux.HandleFunc("/", s.handleIndex)
 	return s.guard(mux)
 }
@@ -53,6 +58,14 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			header := r.Header.Get("X-Console-Token")
+			query := r.URL.Query().Get("token")
+			if !tokenEqual(s.token, header) && !tokenEqual(s.token, query) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"message": "控制台令牌无效"})
+				return
+			}
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 				http.Error(w, "content-type must be application/json", http.StatusUnsupportedMediaType)
@@ -61,6 +74,14 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// tokenEqual 使用常量时间比较令牌，空值一律视为无效。
+func tokenEqual(want, got string) bool {
+	if want == "" || got == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(want), []byte(got)) == 1
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -142,6 +163,52 @@ func (s *Server) handleOpenDir(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() { _ = cmd.Wait() }()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleUpdateCheck 查询服务端是否有适用于本机的升级包。
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	info, err := s.ag.CheckUpdate(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+// handleUpdateApply 先检查再在后台下载安装，安装完成后进程会自动重启。
+// 立即返回 202，避免控制台页面等待漫长的下载。
+func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	info, err := s.ag.CheckUpdate(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"message": err.Error()})
+		return
+	}
+	if !info.Available {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"started": false,
+			"current": info.Current,
+			"message": "当前已是最新版本",
+		})
+		return
+	}
+	go func() {
+		// 请求返回后 r.Context() 会被取消，升级必须使用独立上下文
+		if err := s.ag.ApplyUpdate(context.Background(), *info); err != nil {
+			s.log.Warn("在线升级失败", "version", info.Version, "err", err)
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"started": true,
+		"version": info.Version,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
