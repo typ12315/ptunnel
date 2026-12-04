@@ -101,7 +101,7 @@ func validateProxyInput(req *proxyReq, cfg *config.ServerConfig) string {
 	}
 	if req.AppType != nil && strings.TrimSpace(*req.AppType) != "" {
 		if sqlparse.NormalizeApp(*req.AppType) == "" {
-			return "不支持的应用类型，可选: mysql/postgresql/sqlserver/oracle/dm/redis/mongodb"
+			return "不支持的应用类型，可选: mysql/postgresql/sqlserver/oracle/dm/kingbase/redis/mongodb"
 		}
 	}
 	if req.Name == "" {

@@ -14,12 +14,13 @@ const (
 	AppSQLServer = "sqlserver"
 	AppOracle    = "oracle"
 	AppDM        = "dm"
+	AppKingbase  = "kingbase"
 	AppRedis     = "redis"
 	AppMongoDB   = "mongodb"
 )
 
 // Apps 支持的应用类型，供校验与前端下拉使用。
-var Apps = []string{AppMySQL, AppPostgres, AppSQLServer, AppOracle, AppDM, AppRedis, AppMongoDB}
+var Apps = []string{AppMySQL, AppPostgres, AppSQLServer, AppOracle, AppDM, AppKingbase, AppRedis, AppMongoDB}
 
 // NormalizeApp 归一化应用类型，非法或空值返回空字符串。
 func NormalizeApp(v string) string {
@@ -34,6 +35,8 @@ func NormalizeApp(v string) string {
 		return AppOracle
 	case "dm", "dameng", "达梦":
 		return AppDM
+	case "kingbase", "kingbasees", "kingbasees8", "金仓", "人大金仓":
+		return AppKingbase
 	case "redis":
 		return AppRedis
 	case "mongo", "mongodb":
@@ -76,7 +79,9 @@ func New(app string, maxLen int, emit func(Event)) *Sniffer {
 	switch app {
 	case AppMySQL:
 		s.parser = &mysqlParser{}
-	case AppPostgres:
+	case AppPostgres, AppKingbase:
+		// 人大金仓 KingbaseES V8 采用 PostgreSQL 线协议（含 Oracle 兼容模式），
+		// SQL 同样出现在 Query('Q') 与 Parse('P') 消息中。
 		s.parser = &pgParser{}
 	case AppRedis:
 		s.parser = &redisParser{}

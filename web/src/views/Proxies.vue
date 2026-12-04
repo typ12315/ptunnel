@@ -174,6 +174,7 @@ const appOptions = [
   { value: 'sqlserver', label: 'SQL Server' },
   { value: 'oracle', label: 'Oracle' },
   { value: 'dm', label: '达梦 DM' },
+  { value: 'kingbase', label: '人大金仓 KingbaseES' },
   { value: 'redis', label: 'Redis' },
   { value: 'mongodb', label: 'MongoDB' }
 ]

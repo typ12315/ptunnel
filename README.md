@@ -14,7 +14,7 @@ PortTunnel 是一套自托管的 TCP 内网穿透与端口映射系统：客户�
 - **用户端按需授权**：新增 `ptunnel-user` 单文件程序，用户端注册后由管理员按「代理 ↔ 用户端」授权；用户端把授权代理映射到本机随机回环端口，撤销授权立即断开连接并收回本地监听。
 - **在线升级**：上传各平台（amd64 / arm64 / armv7）客户端产物后，管理台可对版本较低的客户端一键升级，客户端自动领取对应架构的包，校验 sha256 后原地重启。
 - **连接审计**：记录来源 IP/端口/MAC、代理、目标地址、起止时间、双向字节与结束原因；支持 `full / sample / off`。
-- **SQL 语句审计**：对绑定应用类型的代理解析明文协议，提取 MySQL/MariaDB、PostgreSQL、SQL Server、Oracle/达梦、Redis、MongoDB 的语句或命令，按天落盘并自动压缩清理。
+- **SQL 语句审计**：对绑定应用类型的代理解析明文协议，提取 MySQL/MariaDB、PostgreSQL、人大金仓 KingbaseES、SQL Server、Oracle/达梦、Redis、MongoDB 的语句或命令，按天落盘并自动压缩清理。
 - **运维检测**：仪表盘展示进程 CPU、内存、线程/句柄、Goroutine、隧道会话、监听端口与所有在途转发连接（含实时上下行字节），每 5 秒刷新。
 - **可观测性**：`/healthz`、Prometheus `/metrics`，可选 pprof 调试端口。
 - **存储可选**：默认内嵌 SQLite，零运维；也支持 MySQL 8.0 / 5.7。

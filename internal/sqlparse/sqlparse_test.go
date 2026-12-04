@@ -24,6 +24,24 @@ func collect(t *testing.T, app string, parts ...[]byte) []sqlparse.Event {
 	return out
 }
 
+// pgStartup 构造 PostgreSQL / KingbaseES 的 StartupMessage（协议 3.0）。
+func pgStartup() []byte {
+	b := make([]byte, 8)
+	binary.BigEndian.PutUint32(b[0:4], 8)
+	binary.BigEndian.PutUint32(b[4:8], 196608)
+	return b
+}
+
+// pgQuery 构造 Query('Q') 消息。
+func pgQuery(sql string) []byte {
+	payload := append([]byte(sql), 0)
+	msg := make([]byte, 1+4+len(payload))
+	msg[0] = 'Q'
+	binary.BigEndian.PutUint32(msg[1:5], uint32(4+len(payload)))
+	copy(msg[5:], payload)
+	return msg
+}
+
 func TestMySQL(t *testing.T) {
 	// 握手响应包（32 字节 payload，capability 含 CLIENT_LONG_PASSWORD）
 	hs := make([]byte, 4+32)
@@ -72,13 +90,89 @@ func TestPostgres(t *testing.T) {
 	}
 }
 
-func TestPostgresSSLRequestStops(t *testing.T) {
+func TestPostgresSSLRequestAcceptedStops(t *testing.T) {
+	req := make([]byte, 8)
+	binary.BigEndian.PutUint32(req[0:4], 8)
+	binary.BigEndian.PutUint32(req[4:8], 80877103) // SSLRequest
+	// 服务端同意后客户端立即开始 TLS 握手（首字节 0x16），后续为密文
+	tlsHello := []byte{0x16, 0x03, 0x01, 0x00, 0x2e, 0x01, 0x00, 0x00, 0x2a, 0x03, 0x03}
+	ev := collect(t, "postgresql", req, tlsHello, []byte("garbage"))
+	if len(ev) != 0 {
+		t.Fatalf("同意加密后不应再解析: %+v", ev)
+	}
+}
+
+func TestPostgresSSLRequestRefusedContinues(t *testing.T) {
+	// psql / pgjdbc 默认 sslmode=prefer：先发 SSLRequest，服务端拒绝（回 'N'）后仍是明文
 	req := make([]byte, 8)
 	binary.BigEndian.PutUint32(req[0:4], 8)
 	binary.BigEndian.PutUint32(req[4:8], 80877103)
-	ev := collect(t, "postgresql", req, []byte("garbage"))
+	data := append(pgStartup(), pgQuery("select 1")...)
+	ev := collect(t, "postgresql", req, data)
+	if len(ev) != 1 || ev[0].SQL != "select 1" || ev[0].Kind != "query" {
+		t.Fatalf("unexpected: %+v", ev)
+	}
+}
+
+func TestPostgresGSSENCRequestRefusedContinues(t *testing.T) {
+	// pgjdbc 默认 gssencmode=prefer，会在 SSLRequest 之前先发 GSSENCRequest
+	req := make([]byte, 8)
+	binary.BigEndian.PutUint32(req[0:4], 8)
+	binary.BigEndian.PutUint32(req[4:8], 80877104) // GSSENCRequest
+	sslReq := make([]byte, 8)
+	binary.BigEndian.PutUint32(sslReq[0:4], 8)
+	binary.BigEndian.PutUint32(sslReq[4:8], 80877103)
+	data := append(sslReq, append(pgStartup(), pgQuery("select 2")...)...)
+	ev := collect(t, "postgresql", req, data)
+	if len(ev) != 1 || ev[0].SQL != "select 2" {
+		t.Fatalf("unexpected: %+v", ev)
+	}
+}
+
+func TestKingbase(t *testing.T) {
+	// 人大金仓 KingbaseES V8 兼容 PostgreSQL 线协议：StartupMessage + Query('Q') / Parse('P')
+	startup := make([]byte, 8)
+	binary.BigEndian.PutUint32(startup[0:4], 8)
+	binary.BigEndian.PutUint32(startup[4:8], 196608) // 3.0
+
+	query := "select * from t_user where id=$1\x00"
+	q := make([]byte, 1+4+len(query))
+	q[0] = 'Q'
+	binary.BigEndian.PutUint32(q[1:5], uint32(4+len(query)))
+	copy(q[5:], query)
+
+	prep := "stmt1\x00insert into t_user(id) values($1)\x00"
+	p := make([]byte, 1+4+len(prep))
+	p[0] = 'P'
+	binary.BigEndian.PutUint32(p[1:5], uint32(4+len(prep)))
+	copy(p[5:], prep)
+
+	ev := collect(t, "kingbase", append(append(startup, q...), p...))
+	if len(ev) != 2 || ev[0].Kind != "query" || ev[0].SQL != "select * from t_user where id=$1" ||
+		ev[1].Kind != "prepare" || ev[1].SQL != "insert into t_user(id) values($1)" {
+		t.Fatalf("unexpected: %+v", ev)
+	}
+}
+
+func TestKingbaseSSLRequestAcceptedStops(t *testing.T) {
+	req := make([]byte, 8)
+	binary.BigEndian.PutUint32(req[0:4], 8)
+	binary.BigEndian.PutUint32(req[4:8], 80877103) // SSLRequest
+	ev := collect(t, "kingbase", req, []byte{0x16, 0x03, 0x01, 0x00, 0x05, 0x01})
 	if len(ev) != 0 {
-		t.Fatalf("SSLRequest 后应停止: %+v", ev)
+		t.Fatalf("同意加密后不应再解析: %+v", ev)
+	}
+}
+
+func TestKingbaseSSLRequestRefusedContinues(t *testing.T) {
+	// 金仓客户端（kingbase8jdbc / psql）默认同样先发 SSLRequest，服务端拒绝后为明文
+	req := make([]byte, 8)
+	binary.BigEndian.PutUint32(req[0:4], 8)
+	binary.BigEndian.PutUint32(req[4:8], 80877103)
+	data := append(pgStartup(), pgQuery("select * from t_user")...)
+	ev := collect(t, "kingbase", req, data)
+	if len(ev) != 1 || ev[0].SQL != "select * from t_user" || ev[0].Kind != "query" {
+		t.Fatalf("unexpected: %+v", ev)
 	}
 }
 
@@ -150,6 +244,8 @@ func TestNormalizeApp(t *testing.T) {
 		"postgres": sqlparse.AppPostgres, "PostgreSQL": sqlparse.AppPostgres,
 		"mssql": sqlparse.AppSQLServer, "DM": sqlparse.AppDM,
 		"达梦": sqlparse.AppDM, "mongo": sqlparse.AppMongoDB, "foo": "",
+		"kingbase": sqlparse.AppKingbase, "KingbaseES": sqlparse.AppKingbase,
+		"金仓": sqlparse.AppKingbase, "人大金仓": sqlparse.AppKingbase,
 	}
 	for in, want := range cases {
 		if got := sqlparse.NormalizeApp(in); got != want {
