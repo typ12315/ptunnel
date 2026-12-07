@@ -52,6 +52,30 @@ func TestMigrationsSplit(t *testing.T) {
 	}
 }
 
+// TestReleaseKind 同一版本可为内网客户端与用户端各存一份包，列表按类型互不干扰。
+func TestReleaseKind(t *testing.T) {
+	st := newTestStore(t)
+	agent := &ClientRelease{ID: "r1", Kind: ReleaseKindAgent, Version: "0.5.3", OS: "windows", Arch: "amd64", Filename: "agent.exe", Size: 1, SHA256: "a"}
+	user := &ClientRelease{ID: "r2", Kind: ReleaseKindUser, Version: "0.5.3", OS: "windows", Arch: "amd64", Filename: "user.exe", Size: 1, SHA256: "b"}
+	if err := st.CreateRelease(agent); err != nil {
+		t.Fatalf("创建内网客户端升级包失败: %v", err)
+	}
+	if err := st.CreateRelease(user); err != nil {
+		t.Fatalf("创建用户端升级包失败: %v", err)
+	}
+	agents, err := st.ListReleases(ReleaseKindAgent)
+	if err != nil || len(agents) != 1 || agents[0].ID != "r1" {
+		t.Fatalf("按类型查询内网客户端升级包异常: %v %+v", err, agents)
+	}
+	users, err := st.ListReleases(ReleaseKindUser)
+	if err != nil || len(users) != 1 || users[0].ID != "r2" {
+		t.Fatalf("按类型查询用户端升级包异常: %v %+v", err, users)
+	}
+	if got, err := st.FindRelease(ReleaseKindUser, "0.5.3", "windows", "amd64"); err != nil || got == nil || got.ID != "r2" {
+		t.Fatalf("按类型查重异常: %v %+v", err, got)
+	}
+}
+
 func TestClientLifecycle(t *testing.T) {
 	st := newTestStore(t)
 	expire := time.Now().Add(time.Minute)

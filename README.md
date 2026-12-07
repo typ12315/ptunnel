@@ -125,11 +125,19 @@ GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -X main.version
 ### 行为说明
 
 - 本地监听**强制绑定 `127.0.0.1`**，代码中写死，不提供配置项；
-- 端口默认由系统随机分配；需要固定端口时编辑配置文件的 `listen.ports`（按代理名称或代理 ID 匹配），端口被占用则该代理跳过并告警；
+- 端口首次由系统随机分配后**写回本地配置文件**（`listen.ports` 中 `auto: true`），下次启动优先复用；端口被占用时自动改选空闲端口、更新配置，并在控制台该行显示绿色 `NEW`；
+- 手工写入的固定端口（不带 `auto`）被占用时保持报错并跳过该代理，不会擅自改端口；
 - 管理员增删授权后，服务端主动推送最新列表，用户端自动建立/收回本地监听，无需重启；
 - 撤销授权时立即关闭本地监听，并断开该用户对所有代理的**活动连接**（审计结束原因为 `user_revoked`）；
 - 连接审计与 SQL 审计都会额外记录 `user_id / user_name`，列表中直接显示用户端名称；来源 IP 白名单、连接数上限照常生效；
 - 注册令牌用后即从配置中清除；证书 90 天，剩余不足 30 天自动续期。
+
+### 在线升级
+
+1. 管理台 →「用户端」→「用户端版本管理」，上传对应平台的 `ptunnel-user` 产物（Windows amd64、macOS arm64/amd64 等），填写版本号与**升级说明**；
+2. 用户端打开控制台会自动检查更新（之后每 5 分钟一次），有新版本时顶部显示版本对比与升级说明；
+3. 使用方点「立即升级并重启」：下载 → 校验 sha256 → 原地替换 → 自动重启，页面自动刷新到新版本；
+4. 支持 Windows 与 macOS；升级期间该用户的活动连接会短暂中断，失败时保留原二进制并在日志中给出原因。
 
 ### 配置与证书位置
 
@@ -139,7 +147,7 @@ GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -X main.version
 | macOS | `~/Library/Application Support/ptunnel-user/` |
 | Linux | `~/.config/ptunnel-user/` |
 
-目录内包含 `config.yaml`（服务端地址与名称）、`ca.pem`、`user.crt`、`user.key`。命令行参数：`-config <路径>`、`-console-addr 127.0.0.1:端口`、`-no-browser`。
+目录内包含 `config.yaml`（服务端地址、名称与本地端口记录）、`ca.pem`、`user.crt`、`user.key`。命令行参数：`-config <路径>`、`-console-addr 127.0.0.1:端口`、`-no-browser`。
 
 ### 构建
 
@@ -275,9 +283,8 @@ Dockerfile          服务端镜像
 ## 已知限制
 
 - 仅支持 TCP 转发，暂不支持 UDP；
-- 用户端只支持 TCP 代理；未指定固定端口时，每次启动的本地回环端口都会变化；
-- 用户端暂不支持在线升级，升级需替换二进制后重启；
-- 在线升级仅支持 Linux / macOS 客户端，Windows 客户端需手工替换二进制；
+- 用户端只支持 TCP 代理；本地端口会被记忆并优先复用，占用时自动改选并在控制台标记 `NEW`（手工固定的端口除外，占用时报错）；
+- 用户端与客户端均支持在线升级（Linux / macOS / Windows），升级期间承载的连接会短暂中断；
 - 不支持 HTTP 域名/路径级路由；
 - 单机部署（SQLite / MySQL），无多节点高可用；
 - MAC 地址仅在客户端/访问者与服务端同二层时可得；

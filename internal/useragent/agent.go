@@ -53,7 +53,9 @@ type Mapping struct {
 	RemotePort int    `json:"remote_port"`
 	LocalAddr  string `json:"local_addr"`
 	Fixed      bool   `json:"fixed"`
-	Error      string `json:"error,omitempty"`
+	// Changed 表示本次启动后端口发生变化（原端口被占用后重新分配），控制台会高亮提示。
+	Changed bool   `json:"changed"`
+	Error   string `json:"error,omitempty"`
 }
 
 // Status 用户端运行状态快照。
@@ -74,6 +76,7 @@ type mapping struct {
 	ln        net.Listener
 	localAddr string
 	fixed     bool
+	changed   bool
 	errMsg    string
 
 	mu     sync.Mutex
@@ -394,28 +397,76 @@ func (a *Agent) applyGrants(cfg *config.UserConfig, sess *yamux.Session, grants 
 }
 
 // startMapping 为一个授权代理启动本地监听。
+// 优先复用配置文件里记住的端口；自动端口被占用时改选空闲端口并回写配置。
 func (a *Agent) startMapping(cfg *config.UserConfig, sess *yamux.Session, g tunnel.UserGrant) {
-	port, fixed := fixedPortFor(cfg, g)
-	addr := net.JoinHostPort(localBindHost, strconv.Itoa(port))
-	m := &mapping{grant: g, fixed: fixed}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		m.errMsg = err.Error()
-		a.mu.Lock()
-		a.mappings[g.ProxyID] = m
-		a.mu.Unlock()
-		a.addEvent("warn", fmt.Sprintf("%s 本地端口 %s 监听失败: %v", g.Name, addr, err))
-		return
+	saved, hasSaved, auto := rememberedPortFor(cfg, g)
+	var (
+		ln      net.Listener
+		err     error
+		changed bool
+	)
+	if hasSaved {
+		ln, err = net.Listen("tcp", net.JoinHostPort(localBindHost, strconv.Itoa(saved)))
+		if err != nil {
+			if !auto {
+				// 手工固定端口不擅自变更，避免使用方配置静默失效
+				m := &mapping{grant: g, fixed: true, errMsg: err.Error()}
+				a.mu.Lock()
+				a.mappings[g.ProxyID] = m
+				a.mu.Unlock()
+				a.addEvent("warn", fmt.Sprintf("%s 固定端口 %d 监听失败: %v", g.Name, saved, err))
+				return
+			}
+			changed = true
+			a.addEvent("warn", fmt.Sprintf("%s 原端口 %d 已被占用，正在重新分配", g.Name, saved))
+			ln = nil
+		}
 	}
+	if ln == nil {
+		ln, err = net.Listen("tcp", net.JoinHostPort(localBindHost, "0"))
+		if err != nil {
+			m := &mapping{grant: g, errMsg: err.Error()}
+			a.mu.Lock()
+			a.mappings[g.ProxyID] = m
+			a.mu.Unlock()
+			a.addEvent("warn", fmt.Sprintf("%s 本地端口监听失败: %v", g.Name, err))
+			return
+		}
+		if port, ok := ln.Addr().(*net.TCPAddr); ok {
+			a.rememberPort(g, port.Port)
+		}
+	}
+	m := &mapping{grant: g, fixed: hasSaved && !auto, changed: changed}
 	m.ln = ln
 	m.localAddr = ln.Addr().String()
 	a.mu.Lock()
 	a.mappings[g.ProxyID] = m
 	a.mu.Unlock()
 	a.addEvent("info", fmt.Sprintf("已映射 %s → %s", g.Name, m.localAddr))
-	a.log.Info("本地映射已建立", "proxy", g.Name, "local", m.localAddr, "remote_port", g.RemotePort, "fixed", fixed)
+	a.log.Info("本地映射已建立", "proxy", g.Name, "local", m.localAddr, "remote_port", g.RemotePort, "fixed", m.fixed, "changed", changed)
 
 	go a.serve(cfg, sess, m)
+}
+
+// rememberPort 把自动分配的本地端口写回配置文件，下次启动优先复用。
+func (a *Agent) rememberPort(g tunnel.UserGrant, port int) {
+	a.mu.Lock()
+	ports := make([]config.UserFixedPort, 0, len(a.cfg.Listen.Ports)+1)
+	for _, p := range a.cfg.Listen.Ports {
+		if p.Proxy == g.ProxyID || p.Proxy == g.Name {
+			continue
+		}
+		ports = append(ports, p)
+	}
+	ports = append(ports, config.UserFixedPort{Proxy: g.ProxyID, LocalPort: port, Auto: true})
+	a.cfg.Listen.Ports = ports
+	dup := *a.cfg
+	a.mu.Unlock()
+	if err := config.SaveUser(a.cfgPath, &dup); err != nil {
+		a.log.Warn("保存本地端口失败", "proxy", g.Name, "port", port, "err", err)
+		return
+	}
+	a.log.Info("已记住本地端口", "proxy", g.Name, "port", port)
 }
 
 // serve 接受本地连接并转发到服务端。
@@ -497,17 +548,17 @@ func (a *Agent) closeAllMappings() {
 	}
 }
 
-// fixedPortFor 查询为某代理指定的固定端口。
-func fixedPortFor(cfg *config.UserConfig, g tunnel.UserGrant) (int, bool) {
+// rememberedPortFor 返回配置文件里为该代理记住的本地端口及是否为自动记录。
+func rememberedPortFor(cfg *config.UserConfig, g tunnel.UserGrant) (port int, ok bool, auto bool) {
 	for _, p := range cfg.Listen.Ports {
 		if p.LocalPort <= 0 {
 			continue
 		}
-		if p.Proxy == g.Name || p.Proxy == g.ProxyID {
-			return p.LocalPort, true
+		if p.Proxy == g.ProxyID || p.Proxy == g.Name {
+			return p.LocalPort, true, p.Auto
 		}
 	}
-	return 0, false
+	return 0, false, false
 }
 
 func (a *Agent) tunnelTLSConfig(cfg *config.UserConfig) (*tls.Config, error) {
@@ -625,6 +676,7 @@ func (a *Agent) Status() Status {
 			RemotePort: m.grant.RemotePort,
 			LocalAddr:  m.localAddr,
 			Fixed:      m.fixed,
+			Changed:    m.changed,
 			Error:      m.errMsg,
 		})
 	}

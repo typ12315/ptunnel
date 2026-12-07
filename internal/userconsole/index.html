@@ -73,6 +73,8 @@
   .tag { display: inline-block; padding: 1px 8px; border-radius: 4px; font-size: 12px; }
   .tag.fixed { background: #fdf3e2; color: #b57c1a; }
   .tag.err { background: #fdecec; color: #c94b4b; }
+  .tag.new { background: #e7f7e0; color: #3f9a2a; margin-left: 6px; }
+  .up-note { white-space: pre-wrap; color: var(--muted); font-size: 13px; line-height: 1.6; margin-bottom: 10px; }
   .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
   #logs {
     margin: 0; max-height: 260px; overflow: auto; background: #fafbfc;
@@ -91,6 +93,15 @@
     <span class="ver" id="ver"></span>
     <span class="pill" id="state">未配置</span>
   </header>
+
+  <section class="card" id="updateCard" style="display:none">
+    <h2>发现新版本 <span id="upVer"></span></h2>
+    <div class="up-note" id="upNote"></div>
+    <div class="actions">
+      <button id="upApply">立即升级并重启</button>
+      <span class="msg" id="upMsg"></span>
+    </div>
+  </section>
 
   <section class="card">
     <h2>连接状态</h2>
@@ -236,6 +247,13 @@ function renderStatus(st) {
       btn.textContent = '复制';
       btn.onclick = () => copyText(m.local_addr);
       la.appendChild(btn);
+      if (m.changed) {
+        const tag = document.createElement('span');
+        tag.className = 'tag new';
+        tag.textContent = 'NEW';
+        tag.title = '原端口被占用，本次已重新分配并写回本地配置';
+        la.appendChild(tag);
+      }
     } else {
       la.textContent = '-';
     }
@@ -302,6 +320,73 @@ async function copyText(text) {
   }
 }
 
+// ===== 在线升级 =====
+let updateInfo = null;
+let updatePollTimer = null;
+
+async function checkUpdate() {
+  if (!consoleToken) return;
+  try {
+    const info = await api('/api/update/check');
+    updateInfo = info;
+    if (info && info.available) {
+      el('upVer').textContent = 'v' + info.version + '（当前 v' + (info.current || '未知') + '）';
+      el('upNote').textContent = info.note ? info.note : '本次升级未提供说明。';
+      el('updateCard').style.display = 'block';
+    } else {
+      el('updateCard').style.display = 'none';
+    }
+  } catch (e) {
+    // 未配置、未注册或离线时静默忽略，避免打扰正常使用
+  }
+}
+
+function waitForRestart(target) {
+  if (updatePollTimer) clearInterval(updatePollTimer);
+  updatePollTimer = setInterval(async () => {
+    try {
+      const data = await api('/api/status');
+      if (data.status && data.status.version === target) {
+        clearInterval(updatePollTimer);
+        updatePollTimer = null;
+        const node = el('upMsg');
+        node.className = 'msg ok';
+        node.textContent = '已升级到 v' + target + '，正在刷新页面…';
+        setTimeout(() => location.reload(), 1200);
+      }
+    } catch (e) {
+      // 进程重启期间请求会失败，继续轮询即可
+    }
+  }, 2000);
+}
+
+el('upApply').onclick = async () => {
+  if (!updateInfo || !updateInfo.available) return;
+  const btn = el('upApply');
+  const msg = el('upMsg');
+  btn.disabled = true;
+  msg.className = 'msg';
+  msg.textContent = '正在下载并校验升级包…';
+  try {
+    const r = await api('/api/update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    if (!r.started) {
+      msg.textContent = r.message || '当前已是最新版本';
+      btn.disabled = false;
+      return;
+    }
+    msg.textContent = '安装中，完成后会自动重启，页面将自动刷新…';
+    waitForRestart(updateInfo.version);
+  } catch (e) {
+    msg.className = 'msg err';
+    msg.textContent = e.message;
+    btn.disabled = false;
+  }
+};
+
 el('save').onclick = async () => {
   const addr = el('addr').value.trim();
   const token = el('token').value.trim();
@@ -347,8 +432,10 @@ if (!consoleToken) {
 }
 refreshStatus();
 refreshEvents();
+checkUpdate();
 setInterval(refreshStatus, 2000);
 setInterval(refreshEvents, 2000);
+setInterval(checkUpdate, 5 * 60 * 1000);
 </script>
 </body>
 </html>

@@ -11,10 +11,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// UserFixedPort 为用户端某个代理指定固定的本地监听端口。
+// UserFixedPort 为用户端某个代理记录本地监听端口。
 type UserFixedPort struct {
 	Proxy     string `yaml:"proxy"`      // 代理名称或代理 ID
 	LocalPort int    `yaml:"local_port"` // 本机 127.0.0.1 端口
+	// Auto 表示该端口由用户端自动分配后记住，端口被占用时可重新选择；
+	// 手工写入的固定端口（Auto=false）被占用时保持报错，不擅自变更。
+	Auto bool `yaml:"auto,omitempty"`
 }
 
 // UserConfig 用户端配置。证书固定放在配置文件所在目录，不写入 YAML。
@@ -121,7 +124,7 @@ type userFile struct {
 	} `yaml:"listen"`
 }
 
-// SaveUser 把配置写入文件（仅保留地址、名称、令牌与固定端口）。
+// SaveUser 把配置写入文件（仅保留地址、名称、令牌与本地端口记录）。
 func SaveUser(path string, c *UserConfig) error {
 	var out userFile
 	out.Server.Addr = c.Server.Addr

@@ -20,7 +20,8 @@ var (
 )
 
 func (s *Server) handleListReleases(c *gin.Context) {
-	list, err := s.st.ListReleases()
+	kind := normalizeClientKind(c.Query("kind"))
+	list, err := s.st.ListReleases(kind)
 	if err != nil {
 		s.failInternal(c, err, "查询升级包失败")
 		return
@@ -28,8 +29,16 @@ func (s *Server) handleListReleases(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": list, "total": len(list)})
 }
 
+// normalizeClientKind 归一化客户端类型，非法或空值按 agent 处理。
+func normalizeClientKind(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), "user") {
+		return "user"
+	}
+	return "agent"
+}
+
 // handleUploadRelease 接收管理台上传的客户端二进制。
-// 表单字段：file（文件）、version、os、arch、note（可选）。
+// 表单字段：file（文件）、kind（agent/user，默认 agent）、version、os、arch、note（升级说明，可选）。
 func (s *Server) handleUploadRelease(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxReleaseSize)
 	fh, err := c.FormFile("file")
@@ -37,6 +46,7 @@ func (s *Server) handleUploadRelease(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_file", "请选择要上传的客户端二进制文件")
 		return
 	}
+	kind := normalizeClientKind(c.PostForm("kind"))
 	version := strings.TrimSpace(c.PostForm("version"))
 	if !validReleaseVersion(version) {
 		fail(c, http.StatusBadRequest, "invalid_version", "版本号非法（仅允许字母、数字与 . - _，最长 32 字符）")
@@ -52,11 +62,11 @@ func (s *Server) handleUploadRelease(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_arch", "不支持的架构，可选 amd64 / arm64 / arm")
 		return
 	}
-	if existing, err := s.st.FindRelease(version, osName, arch); err != nil {
+	if existing, err := s.st.FindRelease(kind, version, osName, arch); err != nil {
 		s.failInternal(c, err, "查询升级包失败")
 		return
 	} else if existing != nil {
-		fail(c, http.StatusConflict, "release_exists", "该版本在该平台已存在，请先删除旧包")
+		fail(c, http.StatusConflict, "release_exists", "该类型、版本与平台已存在升级包，请先删除旧包")
 		return
 	}
 	src, err := fh.Open()
@@ -66,14 +76,19 @@ func (s *Server) handleUploadRelease(c *gin.Context) {
 	}
 	defer src.Close()
 
-	rel, err := s.rel.Save(src, fh.Filename, version, osName, arch, strings.TrimSpace(c.PostForm("note")))
+	note := strings.TrimSpace(c.PostForm("note"))
+	// 数据库列为 512 字符，超长直接截断，避免写入失败
+	if r := []rune(note); len(r) > 512 {
+		note = string(r[:512])
+	}
+	rel, err := s.rel.Save(src, fh.Filename, kind, version, osName, arch, note)
 	if err != nil {
 		s.failInternalWith(c, http.StatusInternalServerError, "save_failed", "保存升级包失败", err,
-			"op", "save_release", "version", version, "os", osName, "arch", arch)
+			"op", "save_release", "version", version, "os", osName, "arch", arch, "kind", kind)
 		return
 	}
 	s.audit(c, "release.upload", "release", rel.ID,
-		"上传客户端升级包: "+version+" "+osName+"/"+arch)
+		"上传客户端升级包: "+kind+" "+version+" "+osName+"/"+arch)
 	c.JSON(http.StatusOK, gin.H{"release": rel})
 }
 
@@ -111,7 +126,7 @@ func (s *Server) handleUpgradeClient(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "unknown_platform", "客户端尚未上报平台信息，请等其上线后再试")
 		return
 	}
-	best, err := s.rel.Best(cl.OS, cl.Arch)
+	best, err := s.rel.Best(cl.OS, cl.Arch, cl.Kind)
 	if err != nil {
 		s.failInternal(c, err, "查询升级包失败")
 		return
@@ -161,7 +176,7 @@ func (s *Server) handleDownloadArtifact(c *gin.Context) {
 		fail(c, http.StatusForbidden, "client_forbidden", "客户端不存在、已禁用或证书已吊销")
 		return
 	}
-	best, err := s.rel.Best(cl.OS, cl.Arch)
+	best, err := s.rel.Best(cl.OS, cl.Arch, cl.Kind)
 	if err != nil {
 		s.failInternal(c, err, "查询升级包失败")
 		return
@@ -197,15 +212,15 @@ func (s *Server) handleCheckUpgrade(c *gin.Context) {
 		fail(c, http.StatusForbidden, "client_forbidden", "客户端不存在、已禁用或证书已吊销")
 		return
 	}
-	best, err := s.rel.Best(cl.OS, cl.Arch)
+	best, err := s.rel.Best(cl.OS, cl.Arch, cl.Kind)
 	if err != nil {
 		s.failInternal(c, err, "查询升级包失败")
 		return
 	}
 	available := best != nil && release.IsUpgradeable(cl.Version, best.Version)
-	version, size, sha := "", int64(0), ""
+	version, size, sha, note := "", int64(0), "", ""
 	if available {
-		version, size, sha = best.Version, best.Size, best.SHA256
+		version, size, sha, note = best.Version, best.Size, best.SHA256, best.Note
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"available": available,
@@ -215,6 +230,7 @@ func (s *Server) handleCheckUpgrade(c *gin.Context) {
 		"arch":      cl.Arch,
 		"size":      size,
 		"sha256":    sha,
+		"note":      note,
 	})
 }
 

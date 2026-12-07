@@ -3,7 +3,7 @@
     <div class="toolbar">
       <el-button type="primary" @click="openCreate">{{ isUser ? '新建用户端' : '新建客户端' }}</el-button>
       <el-button @click="load">刷新</el-button>
-      <el-button v-if="!isUser" @click="openReleases">版本管理</el-button>
+      <el-button @click="openReleases">{{ isUser ? '用户端版本管理' : '版本管理' }}</el-button>
       <span class="muted">共 {{ items.length }} 个{{ isUser ? '用户端' : '内网客户端' }}</span>
     </div>
 
@@ -26,12 +26,10 @@
           <template #default="{ row }">
             <div>
               {{ row.version || '-' }}
-              <template v-if="!isUser">
-                <el-tag v-if="row.upgrade && row.upgrade.status === 'pending'" type="info" size="small" style="margin-left:6px">升级中</el-tag>
-                <el-tag v-else-if="row.upgrade && row.upgrade.status === 'failed'" type="danger" size="small" style="margin-left:6px" :title="row.upgrade.message">升级失败</el-tag>
-                <el-tag v-else-if="row.upgradable" type="warning" size="small" style="margin-left:6px">可升级 → {{ row.latest_version }}</el-tag>
-                <el-tag v-else-if="row.upgrade && row.upgrade.status === 'ok'" type="success" size="small" style="margin-left:6px">已升级</el-tag>
-              </template>
+              <el-tag v-if="row.upgrade && row.upgrade.status === 'pending'" type="info" size="small" style="margin-left:6px">升级中</el-tag>
+              <el-tag v-else-if="row.upgrade && row.upgrade.status === 'failed'" type="danger" size="small" style="margin-left:6px" :title="row.upgrade.message">升级失败</el-tag>
+              <el-tag v-else-if="row.upgradable" type="warning" size="small" style="margin-left:6px">可升级 → {{ row.latest_version }}</el-tag>
+              <el-tag v-else-if="row.upgrade && row.upgrade.status === 'ok'" type="success" size="small" style="margin-left:6px">已升级</el-tag>
             </div>
             <div class="muted mono">{{ row.remote_addr || '-' }}</div>
           </template>
@@ -93,10 +91,10 @@
         <el-button type="primary" @click="tokenVisible = false">关闭</el-button>
       </template>
     </el-dialog>
-  <el-dialog v-model="releasesVisible" title="客户端版本管理" width="860px">
+  <el-dialog v-model="releasesVisible" :title="upload.kind === 'user' ? '用户端版本管理' : '客户端版本管理'" width="900px">
       <el-alert type="info" :closable="false" show-icon
-        title="上传各平台的客户端编译产物后，列表中版本较低的客户端即可点击升级"
-        description="服务端按 版本 + 系统 + 架构 匹配，客户端会自动领取与自身平台一致的包；同一组合只能存在一个包。" />
+        title="上传对应类型的编译产物后，该类型客户端即可在线升级"
+        description="服务端按 类型 + 版本 + 系统 + 架构 匹配；用户端会在本地控制台提示升级并展示「升级说明」，点击后自动下载、校验、替换并重启，支持 Windows 与 macOS。" />
       <div class="upload-row">
         <el-upload :auto-upload="false" :show-file-list="false" :on-change="onFileChange">
           <el-button>选择文件</el-button>
@@ -104,8 +102,14 @@
         <span class="muted">{{ upload.filename || '未选择文件' }}</span>
       </div>
       <el-form :inline="true" class="upload-form">
+        <el-form-item label="类型">
+          <el-select v-model="upload.kind" style="width: 120px" @change="loadReleases">
+            <el-option label="内网客户端" value="agent" />
+            <el-option label="用户端" value="user" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="版本">
-          <el-input v-model="upload.version" placeholder="0.5.0" style="width: 120px" />
+          <el-input v-model="upload.version" placeholder="0.5.3" style="width: 110px" />
         </el-form-item>
         <el-form-item label="系统">
           <el-select v-model="upload.os" style="width: 110px">
@@ -121,23 +125,33 @@
             <el-option label="arm / armv7" value="arm" />
           </el-select>
         </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="upload.note" style="width: 150px" />
+        <el-form-item label="升级说明">
+          <el-input v-model="upload.note" type="textarea" :rows="1" placeholder="会展示在用户端控制台" style="width: 220px" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="uploading" @click="submitRelease">上传</el-button>
         </el-form-item>
       </el-form>
       <el-table :data="releases" size="small" v-loading="releaseLoading" max-height="320">
-        <el-table-column label="版本" prop="version" width="110" />
-        <el-table-column label="平台" width="140">
+        <el-table-column label="类型" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.kind === 'user' ? 'success' : 'primary'">
+              {{ row.kind === 'user' ? '用户端' : '内网客户端' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="版本" prop="version" width="100" />
+        <el-table-column label="平台" width="130">
           <template #default="{ row }">{{ row.os }} / {{ row.arch }}</template>
         </el-table-column>
-        <el-table-column label="大小" width="100">
+        <el-table-column label="大小" width="90">
           <template #default="{ row }">{{ formatSize(row.size) }}</template>
         </el-table-column>
-        <el-table-column label="SHA256" min-width="170">
+        <el-table-column label="SHA256" min-width="150">
           <template #default="{ row }"><span class="mono muted">{{ row.sha256.slice(0, 16) }}…</span></template>
+        </el-table-column>
+        <el-table-column label="升级说明" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.note || '-' }}</template>
         </el-table-column>
         <el-table-column label="上传时间" width="170">
           <template #default="{ row }">{{ formatTime(row.uploaded_at) }}</template>
@@ -179,7 +193,7 @@ const releasesVisible = ref(false)
 const releases = ref([])
 const releaseLoading = ref(false)
 const uploading = ref(false)
-const upload = reactive({ version: '', os: 'linux', arch: 'amd64', note: '', file: null, filename: '' })
+const upload = reactive({ kind: 'agent', version: '', os: 'linux', arch: 'amd64', note: '', file: null, filename: '' })
 
 let pollTimer = null
 let reqSeq = 0
@@ -339,6 +353,7 @@ function onFileChange(file) {
 }
 
 async function openReleases() {
+  upload.kind = isUser.value ? 'user' : 'agent'
   releasesVisible.value = true
   await loadReleases()
 }
@@ -346,7 +361,7 @@ async function openReleases() {
 async function loadReleases() {
   releaseLoading.value = true
   try {
-    const { data } = await api.get('/api/releases')
+    const { data } = await api.get('/api/releases', { params: { kind: upload.kind } })
     releases.value = data.items || []
   } catch (e) {
     ElMessage.error(errText(e))
@@ -366,6 +381,7 @@ async function submitRelease() {
   }
   const fd = new FormData()
   fd.append('file', upload.file)
+  fd.append('kind', upload.kind)
   fd.append('version', upload.version)
   fd.append('os', upload.os)
   fd.append('arch', upload.arch)
@@ -388,7 +404,7 @@ async function submitRelease() {
 
 async function removeRelease(row) {
   try {
-    await ElMessageBox.confirm(`确定删除 ${row.version} ${row.os}/${row.arch} 的升级包？`, '删除升级包', { type: 'warning' })
+    await ElMessageBox.confirm(`确定删除 ${row.version} ${row.os}/${row.arch} 的${row.kind === 'user' ? '用户端' : '客户端'}升级包？`, '删除升级包', { type: 'warning' })
   } catch {
     return
   }

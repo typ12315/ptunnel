@@ -36,7 +36,11 @@ func (m *Manager) Path(r *store.ClientRelease) string {
 }
 
 // Save 把上传内容落盘并写入元数据，返回带校验和的记录。
-func (m *Manager) Save(src io.Reader, filename, version, osName, arch, note string) (*store.ClientRelease, error) {
+// kind 为升级包适用的客户端类型（agent / user），空值按 agent 处理。
+func (m *Manager) Save(src io.Reader, filename, kind, version, osName, arch, note string) (*store.ClientRelease, error) {
+	if kind == "" {
+		kind = store.ReleaseKindAgent
+	}
 	id := uuid.NewString()
 	path := filepath.Join(m.dir, id)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -61,6 +65,7 @@ func (m *Manager) Save(src io.Reader, filename, version, osName, arch, note stri
 	}
 	r := &store.ClientRelease{
 		ID:       id,
+		Kind:     kind,
 		Version:  version,
 		OS:       osName,
 		Arch:     arch,
@@ -87,15 +92,19 @@ func (m *Manager) Delete(r *store.ClientRelease) error {
 	return nil
 }
 
-// Best 返回指定平台版本最高的升级包，没有则返回 nil。
-func (m *Manager) Best(osName, arch string) (*store.ClientRelease, error) {
-	list, err := m.st.ListReleases()
+// Best 返回指定类型与平台版本最高的升级包，没有则返回 nil。
+// kind 为空时按 agent 处理。
+func (m *Manager) Best(osName, arch, kind string) (*store.ClientRelease, error) {
+	if kind == "" {
+		kind = store.ReleaseKindAgent
+	}
+	list, err := m.st.ListReleases(kind)
 	if err != nil {
 		return nil, err
 	}
 	var best *store.ClientRelease
 	for _, r := range list {
-		if r.OS != osName || r.Arch != arch {
+		if r.Kind != kind || r.OS != osName || r.Arch != arch {
 			continue
 		}
 		if best == nil || Compare(r.Version, best.Version) > 0 {
@@ -105,14 +114,20 @@ func (m *Manager) Best(osName, arch string) (*store.ClientRelease, error) {
 	return best, nil
 }
 
-// Index 返回 "os/arch" 到最高版本号的映射，供列表页批量标注可升级状态。
-func (m *Manager) Index() (map[string]string, error) {
-	list, err := m.st.ListReleases()
+// Index 返回指定类型下 "os/arch" 到最高版本号的映射，供列表页批量标注可升级状态。
+func (m *Manager) Index(kind string) (map[string]string, error) {
+	if kind == "" {
+		kind = store.ReleaseKindAgent
+	}
+	list, err := m.st.ListReleases(kind)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
 	for _, r := range list {
+		if r.Kind != kind {
+			continue
+		}
 		key := r.OS + "/" + r.Arch
 		if cur, ok := out[key]; !ok || Compare(r.Version, cur) > 0 {
 			out[key] = r.Version

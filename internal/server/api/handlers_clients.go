@@ -26,7 +26,7 @@ type clientDTO struct {
 }
 
 func (s *Server) toClientDTO(gc *gin.Context, c *store.Client) clientDTO {
-	idx, err := s.rel.Index()
+	idx, err := s.rel.Index(c.Kind)
 	if err != nil {
 		s.logWarn(gc, "读取升级包索引失败", err, "op", "release_index")
 	}
@@ -73,11 +73,19 @@ func (s *Server) handleListClients(c *gin.Context) {
 		return
 	}
 	out := make([]clientDTO, 0, len(list))
-	idx, err := s.rel.Index()
+	idxAgent, err := s.rel.Index(store.ReleaseKindAgent)
+	if err != nil {
+		s.logWarn(c, "读取升级包索引失败", err, "op", "release_index")
+	}
+	idxUser, err := s.rel.Index(store.ReleaseKindUser)
 	if err != nil {
 		s.logWarn(c, "读取升级包索引失败", err, "op", "release_index")
 	}
 	for _, cl := range list {
+		idx := idxAgent
+		if cl.Kind == store.ReleaseKindUser {
+			idx = idxUser
+		}
 		out = append(out, s.toClientDTOWith(c, cl, idx))
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out, "total": len(out)})

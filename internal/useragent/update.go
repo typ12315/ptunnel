@@ -26,6 +26,8 @@ type UpdateInfo struct {
 	Arch      string `json:"arch"`
 	Size      int64  `json:"size"`
 	SHA256    string `json:"sha256"`
+	// Note 管理台上传升级包时填写的升级说明，供控制台展示。
+	Note string `json:"note"`
 }
 
 // CheckUpdate 向服务端查询是否存在适用于本机的升级包。
