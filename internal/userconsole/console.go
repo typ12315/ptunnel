@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"ptunnel/internal/useragent"
 )
@@ -24,12 +25,13 @@ type Server struct {
 	ag    *useragent.Agent
 	dir   string // 配置目录（用于“打开配置目录”）
 	log   *slog.Logger
-	token string // 本机控制台访问令牌
+	token string     // 本机控制台访问令牌
+	quit  func()     // 请求当前进程优雅退出（供重复启动提示框使用）
 }
 
-// New 创建控制台；token 为本机访问 /api/ 所需的令牌。
-func New(ag *useragent.Agent, configDir string, logger *slog.Logger, token string) *Server {
-	return &Server{ag: ag, dir: configDir, log: logger, token: token}
+// New 创建控制台；token 为本机访问 /api/ 所需的令牌，quit 为空表示不支持远程退出。
+func New(ag *useragent.Agent, configDir string, logger *slog.Logger, token string, quit func()) *Server {
+	return &Server{ag: ag, dir: configDir, log: logger, token: token, quit: quit}
 }
 
 // Handler 返回控制台的路由。
@@ -42,6 +44,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/open-dir", s.handleOpenDir)
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("/api/update/apply", s.handleUpdateApply)
+	mux.HandleFunc("/api/quit", s.handleQuit)
 	mux.HandleFunc("/", s.handleIndex)
 	return s.guard(mux)
 }
@@ -209,6 +212,22 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		"started": true,
 		"version": info.Version,
 	})
+}
+
+// handleQuit 请求当前进程优雅退出；供「已在运行」提示框中的关闭操作调用。
+func (s *Server) handleQuit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if s.quit != nil {
+		// 先返回响应，稍后触发退出，保证调用方能收到结果
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			s.quit()
+		}()
+	}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -42,6 +42,8 @@ func Restart(exe string) error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	// 标记为新进程：旧进程可能尚未完全退出，用户端据此跳过「已在运行」检测
+	cmd.Env = append(os.Environ(), "PTUNNEL_RESTARTING=1")
 	if err := cmd.Start(); err != nil {
 		// 新文件此时未被占用，先删除再回滚旧文件（Windows 的 rename 不允许覆盖已存在目标）
 		_ = os.Remove(exe)

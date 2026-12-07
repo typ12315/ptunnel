@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -80,6 +81,15 @@ func run() int {
 		return 1
 	}
 
+	// 已在运行时给出可见提示（Windows 为弹窗）：打开控制台或关闭运行中的实例。
+	// 升级重启时旧进程可能尚未完全退出，跳过该检查，交给下面的监听重试处理。
+	if os.Getenv("PTUNNEL_RESTARTING") != "1" {
+		if info := detectExistingInstance(dir); info != nil {
+			logger.Info("检测到用户端已在运行", "addr", info.Addr, "pid", info.PID)
+			return handleExistingInstance(info)
+		}
+	}
+
 	ag, err := useragent.New(cfgPath, logger, version)
 	if err != nil {
 		logger.Error("加载配置失败", "err", err)
@@ -95,10 +105,15 @@ func run() int {
 
 	ln, err := listenLoopbackWithRetry(consoleAddr, 5*time.Second)
 	if err != nil {
+		// 端口被占用时可能是上一个实例仍在运行，给出同样可见的提示
+		if info := detectExistingInstance(dir); info != nil {
+			return handleExistingInstance(info)
+		}
+		notifyFatal("无法启动用户端", fmt.Sprintf("控制台地址 %s 监听失败：%v", consoleAddr, err))
 		logger.Error("控制台监听失败，地址可能已被占用", "addr", consoleAddr, "err", err)
 		return 1
 	}
-	srv := &http.Server{Handler: userconsole.New(ag, dir, logger, token).Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: userconsole.New(ag, dir, logger, token, cancel).Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("控制台服务异常", "err", err)
@@ -106,13 +121,21 @@ func run() int {
 	}()
 
 	consoleURL := "http://" + ln.Addr().String() + "/"
-	logger.Info("用户端已启动",
+logger.Info("用户端已启动",
 		"console", consoleURL,
 		"config", cfgPath,
 		"version", version,
 		"pid", os.Getpid(),
 		"token_file", tokenPath,
 	)
+	// 登记运行信息，供再次启动的进程判断「已在运行」并读取控制台地址/令牌
+	if infoPath, err := writeRuntimeInfo(dir, runtimeInfo{
+		PID: os.Getpid(), Addr: ln.Addr().String(), Token: token, Version: version,
+	}); err != nil {
+		logger.Warn("写入运行信息失败，重复启动检测将不可用", "err", err)
+	} else {
+		defer os.Remove(infoPath)
+	}
 	if !noBrowser {
 		openBrowser(consoleURL + "?token=" + neturl.QueryEscape(token))
 	}
