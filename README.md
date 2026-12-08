@@ -32,11 +32,11 @@ flowchart LR
     B[用户程序] -->|127.0.0.1:随机端口| US
 ```
 
-| 组件 | 作用 | 默认端口 |
-| --- | --- | --- |
-| `ptunnel-server` | 对外暴露代理端口、隧道接入、Web 管理台 | 隧道 `8443`、管理 `9443` |
-| `ptunnel-client` | 内网侧主动外连服务端并执行转发 | 无监听端口 |
-| `ptunnel-user` | 使用方单文件程序，把被授权的代理映射到本机回环端口 | 本地 `127.0.0.1:随机` |
+| 组件               | 作用                                               | 默认端口                     |
+| ------------------ | -------------------------------------------------- | ---------------------------- |
+| `ptunnel-server` | 对外暴露代理端口、隧道接入、Web 管理台             | 隧道 `8443`、管理 `9443` |
+| `ptunnel-client` | 内网侧主动外连服务端并执行转发                     | 无监听端口                   |
+| `ptunnel-user`   | 使用方单文件程序，把被授权的代理映射到本机回环端口 | 本地 `127.0.0.1:随机`      |
 
 ## 快速开始
 
@@ -142,11 +142,11 @@ GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -X main.version
 
 ### 配置与证书位置
 
-| 平台 | 目录 |
-| --- | --- |
-| Windows | `%APPDATA%\ptunnel-user\` |
-| macOS | `~/Library/Application Support/ptunnel-user/` |
-| Linux | `~/.config/ptunnel-user/` |
+| 平台    | 目录                                            |
+| ------- | ----------------------------------------------- |
+| Windows | `%APPDATA%\ptunnel-user\`                     |
+| macOS   | `~/Library/Application Support/ptunnel-user/` |
+| Linux   | `~/.config/ptunnel-user/`                     |
 
 目录内包含 `config.yaml`（服务端地址、名称与本地端口记录）、`ca.pem`、`user.crt`、`user.key`。命令行参数：`-config <路径>`、`-console-addr 127.0.0.1:端口`、`-no-browser`。
 
@@ -190,28 +190,28 @@ docker run -d --name ptunnel-server \
 
 ### server.yaml（常用项）
 
-| 配置 | 默认 | 说明 |
-| --- | --- | --- |
-| `server.tunnel_addr` | `0.0.0.0:8443` | 隧道接入与证书注册共用端口（ALPN 分流） |
-| `server.admin_addr` | `0.0.0.0:9443` | 管理台 HTTPS |
-| `server.port_range` | `[20000, 30000]` | 允许映射的端口范围 |
-| `server.pprof_addr` | 空 | 可选 pprof 调试地址（如 `127.0.0.1:6060`），留空关闭 |
-| `storage.driver` | `sqlite` | `sqlite` / `mysql` |
-| `tunnel.max_streams_per_client` | `4096` | 单客户端并发隧道流上限 |
-| `tunnel.max_conns_per_proxy` | `0` | 单代理连接上限（0 不限） |
-| `tunnel.half_close_grace` | `500ms` | 一端结束后等待另一方向收尾的时长，`0` 表示立即关闭 |
-| `audit.conn_log_mode` | `full` | 连接审计 `full / sample / off` |
-| `audit.sql_log_enabled` | `true` | 是否启用 SQL/命令审计（需代理绑定应用类型） |
+| 配置                              | 默认               | 说明                                                   |
+| --------------------------------- | ------------------ | ------------------------------------------------------ |
+| `server.tunnel_addr`            | `0.0.0.0:8443`   | 隧道接入与证书注册共用端口（ALPN 分流）                |
+| `server.admin_addr`             | `0.0.0.0:9443`   | 管理台 HTTPS                                           |
+| `server.port_range`             | `[20000, 30000]` | 允许映射的端口范围                                     |
+| `server.pprof_addr`             | 空                 | 可选 pprof 调试地址（如 `127.0.0.1:6060`），留空关闭 |
+| `storage.driver`                | `sqlite`         | `sqlite` / `mysql`                                 |
+| `tunnel.max_streams_per_client` | `4096`           | 单客户端并发隧道流上限                                 |
+| `tunnel.max_conns_per_proxy`    | `0`              | 单代理连接上限（0 不限）                               |
+| `tunnel.half_close_grace`       | `500ms`          | 一端结束后等待另一方向收尾的时长，`0` 表示立即关闭   |
+| `audit.conn_log_mode`           | `full`           | 连接审计 `full / sample / off`                       |
+| `audit.sql_log_enabled`         | `true`           | 是否启用 SQL/命令审计（需代理绑定应用类型）            |
 
 ### client.yaml（常用项）
 
-| 配置 | 说明 |
-| --- | --- |
-| `server.addr` | 服务端隧道地址 |
-| `server.enroll_token` | 一次性注册令牌，注册成功后可删除 |
+| 配置                        | 说明                               |
+| --------------------------- | ---------------------------------- |
+| `server.addr`             | 服务端隧道地址                     |
+| `server.enroll_token`     | 一次性注册令牌，注册成功后可删除   |
 | `tunnel.half_close_grace` | 客户端侧收尾等待，建议与服务端一致 |
-| `security.allow_targets` | 本地硬限制：只允许转发到这些网段 |
-| `proxies[]` | 本地登记的代理（需服务端审批） |
+| `security.allow_targets`  | 本地硬限制：只允许转发到这些网段   |
+| `proxies[]`               | 本地登记的代理（需服务端审批）     |
 
 ## 从源码构建
 
@@ -268,12 +268,12 @@ Dockerfile          服务端镜像
 
 ## 监控与运维
 
-| 接口 | 说明 |
-| --- | --- |
-| `GET /healthz` | 数据库、在线客户端数、监听数、运行时长、审计队列 |
-| `GET /metrics` | Prometheus 文本指标（在线客户端、监听器、活跃连接、字节数、拒绝数、审计丢弃等） |
-| `GET /api/system/runtime` | 需登录。进程 CPU/内存/线程/句柄、Go 运行时、隧道会话、监听端口、在途连接明细 |
-| `server.pprof_addr` | 可选 pprof 端口，默认关闭且未鉴权，仅建议内网/本机开放 |
+| 接口                        | 说明                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------- |
+| `GET /healthz`            | 数据库、在线客户端数、监听数、运行时长、审计队列                                |
+| `GET /metrics`            | Prometheus 文本指标（在线客户端、监听器、活跃连接、字节数、拒绝数、审计丢弃等） |
+| `GET /api/system/runtime` | 需登录。进程 CPU/内存/线程/句柄、Go 运行时、隧道会话、监听端口、在途连接明细    |
+| `server.pprof_addr`       | 可选 pprof 端口，默认关闭且未鉴权，仅建议内网/本机开放                          |
 
 ## 安全建议
 

@@ -366,7 +366,8 @@ func (s *Store) TrafficSeries(proxyID string, from, to time.Time, bucket time.Du
 		if err := rows.Scan(&bucket, &conns, &in, &outB); err != nil {
 			return nil, err
 		}
-		out = append(out, TrafficPoint{TS: time.Unix(bucket*sec, 0), Conns: conns, BytesIn: in, BytesOut: outB})
+		// trafficBucketExpr 已按秒对齐并乘回桶宽，bucket 即为 epoch 秒，不能再乘 sec。
+		out = append(out, TrafficPoint{TS: time.Unix(bucket, 0), Conns: conns, BytesIn: in, BytesOut: outB})
 	}
 	return out, rows.Err()
 }
