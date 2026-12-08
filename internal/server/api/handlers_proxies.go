@@ -37,7 +37,14 @@ func (s *Server) toProxyDTO(gc *gin.Context, p *store.Proxy, stats map[string]pr
 }
 
 func (s *Server) handleListProxies(c *gin.Context) {
-	list, err := s.st.ListProxies(c.Query("client_id"))
+	u := currentUser(c)
+	var list []*store.Proxy
+	var err error
+	if u.Role == "admin" {
+		list, err = s.st.ListProxies(c.Query("client_id"))
+	} else {
+		list, err = s.st.ListProxiesVisible(u.ID, c.Query("client_id"))
+	}
 	if err != nil {
 		s.failInternal(c, err, "查询代理失败")
 		return
@@ -134,20 +141,24 @@ func (s *Server) handleCreateProxy(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_proxy", msg)
 		return
 	}
-	cl, err := s.st.GetClient(req.ClientID)
-	if err != nil {
-		s.failInternal(c, err, "查询客户端失败")
+	cl, ok := s.loadAccessibleClient(c, req.ClientID)
+	if !ok {
 		return
 	}
-	if cl == nil {
-		fail(c, http.StatusBadRequest, "invalid_client", "客户端不存在")
+	if cl.Kind == "user" {
+		fail(c, http.StatusBadRequest, "invalid_client", "用户端不能创建端口代理，请选择内网客户端")
 		return
 	}
 	if name, err := s.st.ProxyConflict(req.BindAddr, req.Protocol, req.RemotePort, ""); err != nil {
 		s.failInternal(c, err, "检查端口冲突失败")
 		return
 	} else if name != "" {
-		fail(c, http.StatusConflict, "proxy_port_conflict", fmt.Sprintf("端口 %d 已被代理 %q 占用", req.RemotePort, name))
+		msg := fmt.Sprintf("端口 %d 已被代理 %q 占用", req.RemotePort, name)
+		if currentUser(c).Role != "admin" {
+			// 普通用户不暴露其他用户代理的名称
+			msg = fmt.Sprintf("端口 %d 已被占用", req.RemotePort)
+		}
+		fail(c, http.StatusConflict, "proxy_port_conflict", msg)
 		return
 	}
 	enabled := true
@@ -195,13 +206,8 @@ func (s *Server) handleCreateProxy(c *gin.Context) {
 }
 
 func (s *Server) handleUpdateProxy(c *gin.Context) {
-	p, err := s.st.GetProxy(c.Param("id"))
-	if err != nil {
-		s.failInternal(c, err, "查询代理失败")
-		return
-	}
-	if p == nil {
-		fail(c, http.StatusNotFound, "not_found", "代理不存在")
+	p, ok := s.loadAccessibleProxy(c, c.Param("id"))
+	if !ok {
 		return
 	}
 	var req proxyReq
@@ -236,7 +242,11 @@ func (s *Server) handleUpdateProxy(c *gin.Context) {
 		s.failInternal(c, err, "检查端口冲突失败")
 		return
 	} else if name != "" {
-		fail(c, http.StatusConflict, "proxy_port_conflict", fmt.Sprintf("端口 %d 已被代理 %q 占用", req.RemotePort, name))
+		msg := fmt.Sprintf("端口 %d 已被代理 %q 占用", req.RemotePort, name)
+		if currentUser(c).Role != "admin" {
+			msg = fmt.Sprintf("端口 %d 已被占用", req.RemotePort)
+		}
+		fail(c, http.StatusConflict, "proxy_port_conflict", msg)
 		return
 	}
 	p.Name = req.Name
@@ -271,13 +281,8 @@ func (s *Server) handleUpdateProxy(c *gin.Context) {
 }
 
 func (s *Server) handleDeleteProxy(c *gin.Context) {
-	p, err := s.st.GetProxy(c.Param("id"))
-	if err != nil {
-		s.failInternal(c, err, "查询代理失败")
-		return
-	}
-	if p == nil {
-		fail(c, http.StatusNotFound, "not_found", "代理不存在")
+	p, ok := s.loadAccessibleProxy(c, c.Param("id"))
+	if !ok {
 		return
 	}
 	s.ports.Remove(p.ID)
@@ -294,13 +299,8 @@ func (s *Server) handleDeleteProxy(c *gin.Context) {
 
 func (s *Server) handleEnableProxy(enabled bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		p, err := s.st.GetProxy(c.Param("id"))
-		if err != nil {
-			s.failInternal(c, err, "查询代理失败")
-			return
-		}
-		if p == nil {
-			fail(c, http.StatusNotFound, "not_found", "代理不存在")
+		p, ok := s.loadAccessibleProxy(c, c.Param("id"))
+		if !ok {
 			return
 		}
 		if p.Approval != "approved" {
@@ -326,13 +326,8 @@ func (s *Server) handleEnableProxy(enabled bool) gin.HandlerFunc {
 
 func (s *Server) handleApproveProxy(approval string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		p, err := s.st.GetProxy(c.Param("id"))
-		if err != nil {
-			s.failInternal(c, err, "查询代理失败")
-			return
-		}
-		if p == nil {
-			fail(c, http.StatusNotFound, "not_found", "代理不存在")
+		p, ok := s.loadAccessibleProxy(c, c.Param("id"))
+		if !ok {
 			return
 		}
 		if err := s.st.SetProxyApproval(p.ID, approval); err != nil {

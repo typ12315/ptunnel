@@ -50,6 +50,20 @@ func TestSessionExpiry(t *testing.T) {
 	}
 }
 
+// TestRevokeUserOnlyAffectsTarget 按用户吊销时只影响该用户的会话。
+func TestRevokeUserOnlyAffectsTarget(t *testing.T) {
+	m := NewSessionManager([]byte("0123456789abcdef0123456789abcdef"), time.Hour)
+	t1, _ := m.Create(1, "u1", "user")
+	t2, _ := m.Create(2, "u2", "user")
+	m.RevokeUser(1)
+	if _, ok := m.Verify(t1); ok {
+		t.Fatal("被吊销用户的会话不应通过")
+	}
+	if _, ok := m.Verify(t2); !ok {
+		t.Fatal("其他用户的会话不应受影响")
+	}
+}
+
 func TestTokenHash(t *testing.T) {
 	if TokenHash("a") == TokenHash("b") {
 		t.Fatal("不同令牌哈希应不同")

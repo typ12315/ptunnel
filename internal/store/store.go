@@ -267,38 +267,102 @@ func Millis(t *time.Time) any {
 
 // ---- 用户 ----
 
-// User 管理员账号。
+// User 管理面账号。
 type User struct {
 	ID           int64      `json:"id"`
 	Username     string     `json:"username"`
 	PasswordHash string     `json:"-"`
-	Role         string     `json:"role"`
+	Role         string     `json:"role"` // admin / user
+	Enabled      bool       `json:"enabled"`
 	CreatedAt    time.Time  `json:"created_at"`
 	LastLoginAt  *time.Time `json:"last_login_at"`
 }
 
-// GetUserByName 按用户名查询。
-func (s *Store) GetUserByName(username string) (*User, error) {
+const userCols = `id, username, password_hash, role, enabled, created_at, last_login_at`
+
+func scanUser(sc interface{ Scan(dest ...any) error }) (*User, error) {
 	var u User
-	var created, last sql.NullInt64
-	err := s.db.QueryRow(`SELECT id, username, password_hash, role, created_at, last_login_at FROM users WHERE username = ?`, username).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &created, &last)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
+	var enabled int
+	var created int64
+	var last sql.NullInt64
+	if err := sc.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &enabled, &created, &last); err != nil {
 		return nil, err
 	}
-	u.CreatedAt = time.UnixMilli(created.Int64)
+	u.Enabled = enabled == 1
+	u.CreatedAt = time.UnixMilli(created)
 	u.LastLoginAt = TimePtr(last)
 	return &u, nil
 }
 
+// GetUserByName 按用户名查询。
+func (s *Store) GetUserByName(username string) (*User, error) {
+	u, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE username = ?`, username))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return u, err
+}
+
+// GetUserByID 按主键查询。
+func (s *Store) GetUserByID(id int64) (*User, error) {
+	u, err := scanUser(s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id = ?`, id))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return u, err
+}
+
+// ListUsers 返回全部账号。
+func (s *Store) ListUsers() ([]*User, error) {
+	rows, err := s.db.Query(`SELECT ` + userCols + ` FROM users ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 // CreateUser 新建用户。
 func (s *Store) CreateUser(username, passwordHash, role string) error {
-	_, err := s.db.Exec(`INSERT INTO users(username, password_hash, role, created_at) VALUES (?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO users(username, password_hash, role, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 		username, passwordHash, role, nowMS())
 	return err
+}
+
+// UpdateUserPasswordByID 按主键更新口令。
+func (s *Store) UpdateUserPasswordByID(id int64, passwordHash string) error {
+	_, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, id)
+	return err
+}
+
+// SetUserEnabled 启用/禁用账号。
+func (s *Store) SetUserEnabled(id int64, enabled bool) error {
+	_, err := s.db.Exec(`UPDATE users SET enabled = ? WHERE id = ?`, boolInt(enabled), id)
+	return err
+}
+
+// DeleteUser 删除账号。
+func (s *Store) DeleteUser(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, id)
+	if err == nil {
+		_, _ = s.db.Exec(`DELETE FROM user_client_access WHERE user_id = ?`, id)
+	}
+	return err
+}
+
+// CountAdmins 返回管理员账号数量（用于保护最后一个 admin）。
+func (s *Store) CountAdmins() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(1) FROM users WHERE role = 'admin'`).Scan(&n)
+	return n, err
 }
 
 // UpdateUserPassword 更新口令。

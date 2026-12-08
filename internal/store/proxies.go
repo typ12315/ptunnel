@@ -77,6 +77,20 @@ func (s *Store) ListProxies(clientID string) ([]*Proxy, error) {
 	return s.queryProxies(`SELECT `+proxyCols+` FROM proxies WHERE client_id = ? ORDER BY remote_port ASC`, clientID)
 }
 
+// ListProxiesVisible 返回用户可见的代理：所属客户端需为用户可见范围。
+func (s *Store) ListProxiesVisible(userID int64, clientID string) ([]*Proxy, error) {
+	q := `SELECT ` + proxyCols + ` FROM proxies WHERE client_id IN (
+		SELECT id FROM clients WHERE kind = 'user' OR owner_id = ? OR id IN (
+			SELECT client_id FROM user_client_access WHERE user_id = ?))`
+	args := []any{userID, userID}
+	if clientID != "" {
+		q += ` AND client_id = ?`
+		args = append(args, clientID)
+	}
+	q += ` ORDER BY remote_port ASC`
+	return s.queryProxies(q, args...)
+}
+
 // ListPushable 返回需要下发给客户端的代理（已审批且启用）。
 func (s *Store) ListPushable(clientID string) ([]*Proxy, error) {
 	return s.queryProxies(`SELECT `+proxyCols+` FROM proxies WHERE client_id = ? AND approval = 'approved' ORDER BY remote_port ASC`, clientID)

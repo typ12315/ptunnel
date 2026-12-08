@@ -73,6 +73,11 @@ func (s *Server) handleLogin(c *gin.Context) {
 	delete(s.loginFails, ip)
 	s.loginMu.Unlock()
 
+	if !user.Enabled {
+		fail(c, http.StatusForbidden, "user_disabled", "账号已被禁用，请联系管理员")
+		return
+	}
+
 	token, exp := s.sess.Create(user.ID, user.Username, user.Role)
 	csrf := randomHex(16)
 	c.SetSameSite(http.SameSiteStrictMode)

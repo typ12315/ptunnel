@@ -73,12 +73,18 @@ type SessionManager struct {
 	key   []byte
 	ttl   time.Duration
 	mu    sync.RWMutex
-	alive map[string]int64
+	alive map[string]aliveSession
+}
+
+// aliveSession 记录在线会话的归属与过期时间，便于按用户精确吊销。
+type aliveSession struct {
+	uid int64
+	exp int64
 }
 
 // NewSessionManager 创建会话管理器。
 func NewSessionManager(key []byte, ttl time.Duration) *SessionManager {
-	return &SessionManager{key: key, ttl: ttl, alive: map[string]int64{}}
+	return &SessionManager{key: key, ttl: ttl, alive: map[string]aliveSession{}}
 }
 
 // LoadOrCreateKey 从设置表加载签名密钥，不存在则生成。
@@ -109,13 +115,13 @@ func (m *SessionManager) Create(userID int64, username, role string) (string, ti
 	m.mu.Lock()
 	if len(m.alive) > 1024 {
 		now := time.Now().Unix()
-		for jti, exp := range m.alive {
-			if exp < now {
+		for jti, s := range m.alive {
+			if s.exp < now {
 				delete(m.alive, jti)
 			}
 		}
 	}
-	m.alive[jti] = exp.Unix()
+	m.alive[jti] = aliveSession{uid: userID, exp: exp.Unix()}
 	m.mu.Unlock()
 	return payload + "." + sig, exp
 }
@@ -165,11 +171,14 @@ func (m *SessionManager) Revoke(token string) {
 	m.mu.Unlock()
 }
 
-// RevokeUser 强制指定用户全部会话失效。
+// RevokeUser 强制指定用户的全部会话失效。
 func (m *SessionManager) RevokeUser(userID int64) {
-	// 简化实现：清空白名单。管理员规模很小，可接受。
 	m.mu.Lock()
-	m.alive = map[string]int64{}
+	for jti, s := range m.alive {
+		if s.uid == userID {
+			delete(m.alive, jti)
+		}
+	}
 	m.mu.Unlock()
 }
 

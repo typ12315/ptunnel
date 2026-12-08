@@ -12,7 +12,8 @@ type Client struct {
 	Remark       string     `json:"remark"`
 	Enabled      bool       `json:"enabled"`
 	Status       string     `json:"status"`
-	Kind         string     `json:"kind"` // agent（提供代理）/ user（消费代理）
+	Kind         string     `json:"kind"`     // agent（提供代理）/ user（消费代理）
+	OwnerID      int64      `json:"owner_id"` // 创建者 user.id；0 表示系统/历史数据
 	TokenHash    string     `json:"-"`
 	TokenExpire  *time.Time `json:"-"`
 	CertSerial   string     `json:"cert_serial"`
@@ -27,7 +28,7 @@ type Client struct {
 	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
-const clientCols = `id, name, remark, enabled, status, kind, token_hash, token_expire, cert_serial,
+const clientCols = `id, name, remark, enabled, status, kind, owner_id, token_hash, token_expire, cert_serial,
 	cert_not_after, revoked_at, version, os, arch, remote_addr, last_seen_at, created_at, updated_at`
 
 func scanClient(sc interface {
@@ -38,7 +39,7 @@ func scanClient(sc interface {
 	var tokenHash, certSerial sql.NullString
 	var tokenExpire, certNotAfter, revokedAt, lastSeen sql.NullInt64
 	var created, updated int64
-	err := sc.Scan(&c.ID, &c.Name, &c.Remark, &enabled, &c.Status, &c.Kind, &tokenHash,
+	err := sc.Scan(&c.ID, &c.Name, &c.Remark, &enabled, &c.Status, &c.Kind, &c.OwnerID, &tokenHash,
 		&tokenExpire, &certSerial, &certNotAfter, &revokedAt, &c.Version, &c.OS, &c.Arch,
 		&c.RemoteAddr, &lastSeen, &created, &updated)
 	if err != nil {
@@ -86,6 +87,63 @@ func (s *Store) ListClientsByKind(kind string) ([]*Client, error) {
 	return out, rows.Err()
 }
 
+// ListClientsVisible 返回用户可见的客户端。
+// 用户端（kind=user）对所有登录用户可见；内网客户端仅限自己创建或被 admin 授权。
+func (s *Store) ListClientsVisible(userID int64, kind string) ([]*Client, error) {
+	query := `SELECT ` + clientCols + ` FROM clients
+		WHERE (kind = 'user' OR owner_id = ? OR id IN (SELECT client_id FROM user_client_access WHERE user_id = ?))`
+	args := []any{userID, userID}
+	if kind != "" {
+		query += ` AND kind = ?`
+		args = append(args, kind)
+	}
+	query += ` ORDER BY created_at ASC`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Client
+	for rows.Next() {
+		c, err := scanClient(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// CanAccessClient 判断用户是否可访问某客户端（用户端对所有登录用户开放）。
+func (s *Store) CanAccessClient(userID int64, clientID string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(1) FROM clients c WHERE c.id = ? AND
+		(c.kind = 'user' OR c.owner_id = ? OR EXISTS (
+			SELECT 1 FROM user_client_access a WHERE a.client_id = c.id AND a.user_id = ?))`,
+		clientID, userID, userID).Scan(&n)
+	return n > 0, err
+}
+
+// ListVisibleClientIDs 返回用户可见的客户端 ID（用于代理列表过滤）。
+func (s *Store) ListVisibleClientIDs(userID int64) ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM clients
+		WHERE kind = 'user' OR owner_id = ? OR id IN (SELECT client_id FROM user_client_access WHERE user_id = ?)`,
+		userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // GetClient 按 ID 查询。
 func (s *Store) GetClient(id string) (*Client, error) {
 	c, err := scanClient(s.db.QueryRow(`SELECT `+clientCols+` FROM clients WHERE id = ?`, id))
@@ -129,10 +187,10 @@ func (s *Store) CreateClient(c *Client) error {
 	if kind == "" {
 		kind = "agent"
 	}
-	_, err := s.db.Exec(`INSERT INTO clients(id, name, remark, enabled, status, kind, token_hash, token_expire,
+	_, err := s.db.Exec(`INSERT INTO clients(id, name, remark, enabled, status, kind, owner_id, token_hash, token_expire,
 		cert_serial, cert_not_after, version, os, arch, remote_addr, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', NULL, '', '', '', '', ?, ?)`,
-		c.ID, c.Name, c.Remark, boolInt(c.Enabled), c.Status, kind, nullableStr(c.TokenHash),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, '', '', '', '', ?, ?)`,
+		c.ID, c.Name, c.Remark, boolInt(c.Enabled), c.Status, kind, c.OwnerID, nullableStr(c.TokenHash),
 		Millis(c.TokenExpire), now, now)
 	return err
 }
@@ -147,6 +205,13 @@ func (s *Store) UpdateClient(id, name, remark string, enabled bool) error {
 // DeleteClient 删除客户端（级联删除代理）及其用户端授权。
 func (s *Store) DeleteClient(id string) error {
 	if _, err := s.db.Exec(`DELETE FROM proxy_grants WHERE client_id = ?`, id); err != nil {
+		return err
+	}
+	// 所属代理被级联删除前，先清理这些代理对其他用户端的授权
+	if _, err := s.db.Exec(`DELETE FROM proxy_grants WHERE proxy_id IN (SELECT id FROM proxies WHERE client_id = ?)`, id); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM user_client_access WHERE client_id = ?`, id); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM clients WHERE id = ?`, id)

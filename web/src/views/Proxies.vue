@@ -6,11 +6,12 @@
       </el-select>
       <el-button type="primary" @click="openCreate">新建代理</el-button>
       <el-button @click="load">刷新</el-button>
-      <span class="muted">共 {{ items.length }} 条规则</span>
+      <el-input v-model="search" clearable placeholder="搜索名称 / 客户端 / 端口 / 目标" style="width: 260px" />
+      <span class="muted">共 {{ filtered.length }} 条规则</span>
     </div>
 
     <el-card shadow="never">
-      <el-table :data="items" v-loading="loading">
+      <el-table :data="filtered" v-loading="loading">
         <el-table-column label="名称" min-width="130">
           <template #default="{ row }">
             <div>{{ row.name }}</div>
@@ -152,6 +153,13 @@ import api, { errText } from '../api'
 import { formatBytes } from '../utils'
 
 const items = ref([])
+const search = ref('')
+const filtered = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  if (!q) return items.value
+  return items.value.filter((p) => [p.name, p.id, p.client_name, p.bind_addr, String(p.remote_port),
+    p.target_addr, p.app_type].some((v) => (v || '').toLowerCase().includes(q)))
+})
 const clients = ref([])
 const filterClient = ref('')
 const loading = ref(false)
@@ -223,7 +231,7 @@ async function openCreate() {
     // 查询失败时退回默认端口
   }
   Object.assign(form, {
-    client_id: filterClient.value || (clients.value[0] && clients.value[0].id) || '',
+    client_id: filterClient.value || (agentClients.value[0] && agentClients.value[0].id) || '',
     name: '',
     protocol: 'tcp',
     bind_addr: '0.0.0.0',

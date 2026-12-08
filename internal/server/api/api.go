@@ -184,8 +184,12 @@ func (s *Server) buildRouter() *gin.Engine {
 	// 升级包上传单独成组：仍要求登录会话，但跳过常规请求体上限，
 	// 由 handleUploadRelease 内部按 maxReleaseSize 自行限制。
 	upload := api.Group("")
-	upload.Use(s.requireAuth())
+	upload.Use(s.requireAuth(), s.requireAdmin())
 	upload.POST("/releases", s.handleUploadRelease)
+
+	// 仅管理员可用的接口统一挂在 admin 组，前端菜单隐藏之外再做服务端兜底。
+	admin := authed.Group("")
+	admin.Use(s.requireAdmin())
 	{
 		authed.POST("/auth/logout", s.handleLogout)
 		authed.GET("/auth/me", s.handleMe)
@@ -200,10 +204,10 @@ func (s *Server) buildRouter() *gin.Engine {
 		authed.POST("/clients/:id/revoke-cert", s.handleRevokeCert)
 		authed.GET("/clients/:id/pending", s.handlePendingProxies)
 		authed.GET("/clients/:id/grants", s.handleGetClientGrants)
-		authed.POST("/clients/:id/upgrade", s.handleUpgradeClient)
+		admin.POST("/clients/:id/upgrade", s.handleUpgradeClient)
 
-		authed.GET("/releases", s.handleListReleases)
-		authed.DELETE("/releases/:id", s.handleDeleteRelease)
+		admin.GET("/releases", s.handleListReleases)
+		admin.DELETE("/releases/:id", s.handleDeleteRelease)
 
 		authed.GET("/proxies", s.handleListProxies)
 		authed.POST("/proxies", s.handleCreateProxy)
@@ -216,21 +220,29 @@ func (s *Server) buildRouter() *gin.Engine {
 		authed.POST("/proxies/:id/approve", s.handleApproveProxy("approved"))
 		authed.POST("/proxies/:id/reject", s.handleApproveProxy("rejected"))
 
-		authed.GET("/connections", s.handleListConnections)
-		authed.GET("/active-connections", s.handleActiveConnections)
-		authed.GET("/export/connections.csv", s.handleExportConnections)
-		authed.GET("/connections/:id", s.handleGetConnLog)
-		authed.DELETE("/connections", s.handleDeleteConnections)
+		admin.GET("/connections", s.handleListConnections)
+		admin.GET("/active-connections", s.handleActiveConnections)
+		admin.GET("/export/connections.csv", s.handleExportConnections)
+		admin.GET("/connections/:id", s.handleGetConnLog)
+		admin.DELETE("/connections", s.handleDeleteConnections)
 
-		authed.GET("/audit", s.handleListAudit)
-		authed.GET("/sql-logs", s.handleListSQLLogs)
-		authed.GET("/sql-logs/dates", s.handleSQLLogDates)
+		admin.GET("/audit", s.handleListAudit)
+		admin.GET("/sql-logs", s.handleListSQLLogs)
+		admin.GET("/sql-logs/dates", s.handleSQLLogDates)
 		authed.GET("/stats/overview", s.handleOverview)
 		authed.GET("/stats/series", s.handleSeries)
-		authed.GET("/system/info", s.handleSystemInfo)
+		admin.GET("/system/info", s.handleSystemInfo)
 		authed.GET("/system/runtime", s.handleRuntime)
-		authed.GET("/settings", s.handleGetSettings)
-		authed.PUT("/settings", s.handlePutSettings)
+		admin.GET("/settings", s.handleGetSettings)
+		admin.PUT("/settings", s.handlePutSettings)
+
+		admin.GET("/users", s.handleListUsers)
+		admin.POST("/users", s.handleCreateUser)
+		admin.PATCH("/users/:id", s.handleUpdateUser)
+		admin.POST("/users/:id/password", s.handleResetUserPassword)
+		admin.DELETE("/users/:id", s.handleDeleteUser)
+		admin.GET("/users/:id/clients", s.handleGetUserClients)
+		admin.PUT("/users/:id/clients", s.handlePutUserClients)
 	}
 
 	r.GET("/healthz", s.handleHealth)
@@ -263,6 +275,7 @@ func (s *Server) mountStatic(r *gin.Engine) {
 }
 
 // requireAuth 校验会话 Cookie；写操作额外校验 CSRF。
+// 每次请求实时读取账号状态与角色，禁用或调整角色后立即生效。
 func (s *Server) requireAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token, err := c.Cookie(sessionCookie)
@@ -285,7 +298,34 @@ func (s *Server) requireAuth() gin.HandlerFunc {
 				return
 			}
 		}
+		user, err := s.st.GetUserByID(session.UserID)
+		if err != nil {
+			s.failInternal(c, err, "查询用户失败")
+			c.Abort()
+			return
+		}
+		if user == nil || !user.Enabled {
+			fail(c, http.StatusUnauthorized, "unauthorized", "会话已失效")
+			c.Abort()
+			return
+		}
+		session.Username = user.Username
+		session.Role = user.Role
 		c.Set("session", session)
+		c.Set("user", user)
+		c.Next()
+	}
+}
+
+// requireAdmin 仅允许 admin 角色访问，作为前端菜单隐藏之外的服务端兜底。
+func (s *Server) requireAdmin() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		user := currentUser(c)
+		if user == nil || user.Role != "admin" {
+			fail(c, http.StatusForbidden, "forbidden", "需要管理员权限")
+			c.Abort()
+			return
+		}
 		c.Next()
 	}
 }
@@ -294,6 +334,15 @@ func currentSession(c *gin.Context) *auth.Session {
 	v, _ := c.Get("session")
 	if s, ok := v.(*auth.Session); ok {
 		return s
+	}
+	return nil
+}
+
+// currentUser 返回当前登录账号（由 requireAuth 注入）。
+func currentUser(c *gin.Context) *store.User {
+	v, _ := c.Get("user")
+	if u, ok := v.(*store.User); ok {
+		return u
 	}
 	return nil
 }

@@ -8,10 +8,13 @@
         <el-menu-item index="/clients">内网客户端</el-menu-item>
         <el-menu-item index="/user-clients">用户端</el-menu-item>
         <el-menu-item index="/proxies">端口代理</el-menu-item>
-        <el-menu-item index="/connections">连接审计</el-menu-item>
-        <el-menu-item index="/sql-audit">SQL 审计</el-menu-item>
-        <el-menu-item index="/audit">操作审计</el-menu-item>
-        <el-menu-item index="/settings">系统设置</el-menu-item>
+        <template v-if="isAdmin">
+          <el-menu-item index="/connections">连接审计</el-menu-item>
+          <el-menu-item index="/sql-audit">SQL 审计</el-menu-item>
+          <el-menu-item index="/audit">操作审计</el-menu-item>
+          <el-menu-item index="/users">用户管理</el-menu-item>
+          <el-menu-item index="/settings">系统设置</el-menu-item>
+        </template>
       </el-menu>
     </el-aside>
     <el-container>
@@ -40,6 +43,7 @@ const router = useRouter()
 
 const isPublic = computed(() => !!route.meta.public)
 const username = computed(() => userState.username || '')
+const isAdmin = computed(() => userState.role === 'admin')
 const titles = {
   '/': '仪表盘',
   '/clients': '内网客户端',
@@ -48,6 +52,7 @@ const titles = {
   '/connections': '连接审计',
   '/sql-audit': 'SQL 审计',
   '/audit': '操作审计',
+  '/users': '用户管理',
   '/settings': '系统设置'
 }
 const pageTitle = computed(() => titles[route.path] || '')

@@ -67,7 +67,16 @@ func (s *Server) toClientDTOWith(gc *gin.Context, c *store.Client, idx map[strin
 }
 
 func (s *Server) handleListClients(c *gin.Context) {
-	list, err := s.st.ListClientsByKind(strings.ToLower(strings.TrimSpace(c.Query("kind"))))
+	kind := strings.ToLower(strings.TrimSpace(c.Query("kind")))
+	u := currentUser(c)
+	var list []*store.Client
+	var err error
+	if u.Role == "admin" {
+		list, err = s.st.ListClientsByKind(kind)
+	} else {
+		// 普通用户：用户端全部可见；内网客户端仅自己创建或被 admin 授权
+		list, err = s.st.ListClientsVisible(u.ID, kind)
+	}
 	if err != nil {
 		s.failInternal(c, err, "查询客户端失败")
 		return
@@ -129,6 +138,7 @@ func (s *Server) handleCreateClient(c *gin.Context) {
 		Enabled:   true,
 		Status:    "offline",
 		Kind:      kind,
+		OwnerID:   currentUser(c).ID,
 		TokenHash: auth.TokenHash(token),
 	}
 	expire := time.Now().Add(15 * time.Minute)
@@ -146,13 +156,8 @@ func (s *Server) handleCreateClient(c *gin.Context) {
 }
 
 func (s *Server) handleGetClient(c *gin.Context) {
-	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil {
-		s.failInternal(c, err, "查询客户端失败")
-		return
-	}
-	if cl == nil {
-		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
+	cl, ok := s.loadAccessibleClient(c, c.Param("id"))
+	if !ok {
 		return
 	}
 	proxies, err := s.st.ListProxies(cl.ID)
@@ -169,13 +174,8 @@ type updateClientReq struct {
 }
 
 func (s *Server) handleUpdateClient(c *gin.Context) {
-	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil {
-		s.failInternal(c, err, "查询客户端失败")
-		return
-	}
-	if cl == nil {
-		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
+	cl, ok := s.loadAccessibleClient(c, c.Param("id"))
+	if !ok {
 		return
 	}
 	var req updateClientReq
@@ -218,13 +218,8 @@ func (s *Server) handleUpdateClient(c *gin.Context) {
 }
 
 func (s *Server) handleDeleteClient(c *gin.Context) {
-	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil {
-		s.failInternal(c, err, "查询客户端失败")
-		return
-	}
-	if cl == nil {
-		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
+	cl, ok := s.loadAccessibleClient(c, c.Param("id"))
+	if !ok {
 		return
 	}
 	s.mgr.Kick(cl.ID, "客户端已被删除")
@@ -238,13 +233,8 @@ func (s *Server) handleDeleteClient(c *gin.Context) {
 }
 
 func (s *Server) handleNewToken(c *gin.Context) {
-	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil {
-		s.failInternal(c, err, "查询客户端失败")
-		return
-	}
-	if cl == nil {
-		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
+	cl, ok := s.loadAccessibleClient(c, c.Param("id"))
+	if !ok {
 		return
 	}
 	token := auth.RandomToken()
@@ -258,13 +248,8 @@ func (s *Server) handleNewToken(c *gin.Context) {
 }
 
 func (s *Server) handleRevokeCert(c *gin.Context) {
-	cl, err := s.st.GetClient(c.Param("id"))
-	if err != nil {
-		s.failInternal(c, err, "查询客户端失败")
-		return
-	}
-	if cl == nil {
-		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
+	cl, ok := s.loadAccessibleClient(c, c.Param("id"))
+	if !ok {
 		return
 	}
 	if err := s.st.RevokeClientCert(cl.ID); err != nil {
@@ -277,7 +262,11 @@ func (s *Server) handleRevokeCert(c *gin.Context) {
 }
 
 func (s *Server) handlePendingProxies(c *gin.Context) {
-	list, err := s.st.ListProxies(c.Param("id"))
+	id := c.Param("id")
+	if _, ok := s.loadAccessibleClient(c, id); !ok {
+		return
+	}
+	list, err := s.st.ListProxies(id)
 	if err != nil {
 		s.failInternal(c, err, "查询失败")
 		return

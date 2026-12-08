@@ -132,13 +132,7 @@ func (s *Server) closeUserConns(clientID string, proxyIDs map[string]bool) int {
 // handleGetProxyGrants 返回某代理已授权的用户端列表。
 func (s *Server) handleGetProxyGrants(c *gin.Context) {
 	id := c.Param("id")
-	p, err := s.st.GetProxy(id)
-	if err != nil {
-		s.failInternal(c, err, "查询代理失败")
-		return
-	}
-	if p == nil {
-		fail(c, http.StatusNotFound, "not_found", "代理不存在")
+	if _, ok := s.loadAccessibleProxy(c, id); !ok {
 		return
 	}
 	ids, err := s.st.ListGrantProxyIDs(id)
@@ -156,13 +150,7 @@ type setGrantsReq struct {
 // handlePutProxyGrants 全量替换某代理的授权用户端。
 func (s *Server) handlePutProxyGrants(c *gin.Context) {
 	id := c.Param("id")
-	p, err := s.st.GetProxy(id)
-	if err != nil {
-		s.failInternal(c, err, "查询代理失败")
-		return
-	}
-	if p == nil {
-		fail(c, http.StatusNotFound, "not_found", "代理不存在")
+	if _, ok := s.loadAccessibleProxy(c, id); !ok {
 		return
 	}
 	var req setGrantsReq
@@ -230,13 +218,7 @@ func (s *Server) handlePutProxyGrants(c *gin.Context) {
 // handleGetClientGrants 返回某用户端被授权的代理列表（用于详情页展示）。
 func (s *Server) handleGetClientGrants(c *gin.Context) {
 	id := c.Param("id")
-	cl, err := s.st.GetClient(id)
-	if err != nil {
-		s.failInternal(c, err, "查询客户端失败")
-		return
-	}
-	if cl == nil {
-		fail(c, http.StatusNotFound, "not_found", "客户端不存在")
+	if _, ok := s.loadAccessibleClient(c, id); !ok {
 		return
 	}
 	list, err := s.st.ListGrantsByClient(id)

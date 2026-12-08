@@ -3,12 +3,13 @@
     <div class="toolbar">
       <el-button type="primary" @click="openCreate">{{ isUser ? '新建用户端' : '新建客户端' }}</el-button>
       <el-button @click="load">刷新</el-button>
-      <el-button @click="openReleases">{{ isUser ? '用户端版本管理' : '版本管理' }}</el-button>
-      <span class="muted">共 {{ items.length }} 个{{ isUser ? '用户端' : '内网客户端' }}</span>
+      <el-button v-if="isAdmin" @click="openReleases">{{ isUser ? '用户端版本管理' : '版本管理' }}</el-button>
+      <el-input v-model="search" clearable placeholder="搜索名称 / ID / 备注 / 地址" style="width: 260px" />
+      <span class="muted">共 {{ filtered.length }} 个{{ isUser ? '用户端' : '内网客户端' }}</span>
     </div>
 
     <el-card shadow="never">
-      <el-table :data="items" v-loading="loading">
+      <el-table :data="filtered" v-loading="loading">
         <el-table-column label="名称" min-width="140">
           <template #default="{ row }">
             <div>{{ row.name }}</div>
@@ -49,7 +50,7 @@
         <el-table-column label="备注" min-width="120" prop="remark" />
         <el-table-column label="操作" :width="isUser ? 290 : 350" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="!isUser" link type="success" :disabled="!row.online || !row.upgradable" @click="upgrade(row)">升级</el-button>
+            <el-button v-if="!isUser && isAdmin" link type="success" :disabled="!row.online || !row.upgradable" @click="upgrade(row)">升级</el-button>
             <el-button link type="primary" @click="showToken(row)">注册令牌</el-button>
             <el-button link type="primary" @click="toggle(row)">{{ row.enabled ? '禁用' : '启用' }}</el-button>
             <el-button link type="warning" @click="revoke(row)">吊销证书</el-button>
@@ -174,13 +175,22 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api, { errText } from '../api'
+import { userState } from '../router'
 import { formatTime } from '../utils'
 
 const route = useRoute()
 // 同一个组件承载两个页面：/clients（内网客户端）与 /user-clients（用户端）
 const isUser = computed(() => route.meta.kind === 'user')
+const isAdmin = computed(() => userState.role === 'admin')
 
 const items = ref([])
+const search = ref('')
+const filtered = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  if (!q) return items.value
+  return items.value.filter((c) => [c.name, c.id, c.remark, c.remote_addr, c.version]
+    .some((v) => (v || '').toLowerCase().includes(q)))
+})
 const loading = ref(false)
 const saving = ref(false)
 const createVisible = ref(false)
