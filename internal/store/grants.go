@@ -66,6 +66,55 @@ func (s *Store) ListGrantsByClient(clientID string) ([]Grant, error) {
 	return out, rows.Err()
 }
 
+// ListGrantsByClientAll 返回某用户端的全部代理授权（含已停用/未审批的代理，用于管理界面）。
+func (s *Store) ListGrantsByClientAll(clientID string) ([]Grant, error) {
+	rows, err := s.db.Query(`SELECT g.proxy_id, g.client_id, p.name, p.remote_port
+		FROM proxy_grants g JOIN proxies p ON p.id = g.proxy_id
+		WHERE g.client_id = ?
+		ORDER BY p.remote_port ASC`, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Grant, 0)
+	for rows.Next() {
+		var g Grant
+		if err := rows.Scan(&g.ProxyID, &g.ClientID, &g.Name, &g.RemotePort); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// AddGrant 为某用户端新增一条代理授权（幂等）。
+func (s *Store) AddGrant(proxyID, clientID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(1) FROM proxy_grants WHERE proxy_id = ? AND client_id = ?`,
+		proxyID, clientID).Scan(&n); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if n == 0 {
+		if _, err := tx.Exec(`INSERT INTO proxy_grants(proxy_id, client_id, created_at) VALUES (?, ?, ?)`,
+			proxyID, clientID, nowMS()); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteGrant 删除某用户端的一条代理授权。
+func (s *Store) DeleteGrant(proxyID, clientID string) error {
+	_, err := s.db.Exec(`DELETE FROM proxy_grants WHERE proxy_id = ? AND client_id = ?`, proxyID, clientID)
+	return err
+}
+
 // HasGrant 判断某用户端是否被授权访问某代理。
 func (s *Store) HasGrant(clientID, proxyID string) (bool, error) {
 	var n int

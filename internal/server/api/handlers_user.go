@@ -215,18 +215,97 @@ func (s *Server) handlePutProxyGrants(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true, "client_ids": cleaned})
 }
 
-// handleGetClientGrants 返回某用户端被授权的代理列表（用于详情页展示）。
+// handleGetClientGrants 返回某用户端被授权的代理列表（管理界面用，包含已停用/未审批的代理）。
+// 普通用户只返回自己可见代理的授权，避免泄露其他用户的代理信息。
 func (s *Server) handleGetClientGrants(c *gin.Context) {
 	id := c.Param("id")
 	if _, ok := s.loadAccessibleClient(c, id); !ok {
 		return
 	}
-	list, err := s.st.ListGrantsByClient(id)
+	list, err := s.st.ListGrantsByClientAll(id)
 	if err != nil {
 		s.failInternal(c, err, "查询授权失败")
 		return
 	}
+	if u := currentUser(c); u != nil && u.Role != "admin" {
+		ids, err := s.st.ListVisibleProxyIDs(u.ID)
+		if err != nil {
+			s.failInternal(c, err, "查询代理可见范围失败")
+			return
+		}
+		visible := make(map[string]bool, len(ids))
+		for _, pid := range ids {
+			visible[pid] = true
+		}
+		filtered := list[:0]
+		for _, g := range list {
+			if visible[g.ProxyID] {
+				filtered = append(filtered, g)
+			}
+		}
+		list = filtered
+	}
 	c.JSON(http.StatusOK, gin.H{"items": list})
+}
+
+type clientGrantReq struct {
+	ProxyID string `json:"proxy_id" binding:"required"`
+}
+
+// handleAddClientGrant 为某用户端新增一条代理授权。
+func (s *Server) handleAddClientGrant(c *gin.Context) {
+	cl, ok := s.loadAccessibleClient(c, c.Param("id"))
+	if !ok {
+		return
+	}
+	if cl.Kind != "user" {
+		fail(c, http.StatusBadRequest, "invalid_client", "只有用户端可以分配代理权限")
+		return
+	}
+	var req clientGrantReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, "invalid_body", "请选择要授权的代理")
+		return
+	}
+	p, ok := s.loadAccessibleProxy(c, req.ProxyID)
+	if !ok {
+		return
+	}
+	if err := s.st.AddGrant(p.ID, cl.ID); err != nil {
+		s.failInternal(c, err, "保存授权失败")
+		return
+	}
+	if err := s.mgr.PushUserGrants(cl.ID); err != nil {
+		s.logWarn(c, "下发用户端授权失败", err, "op", "push_user_grants", "client", cl.ID)
+	}
+	s.audit(c, "proxy.grant", "proxy", p.ID, "为用户端 "+cl.Name+" 新增授权")
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// handleDeleteClientGrant 删除某用户端的一条代理授权，并断开该用户端对该代理的活动连接。
+func (s *Server) handleDeleteClientGrant(c *gin.Context) {
+	cl, ok := s.loadAccessibleClient(c, c.Param("id"))
+	if !ok {
+		return
+	}
+	if cl.Kind != "user" {
+		fail(c, http.StatusBadRequest, "invalid_client", "只有用户端可以分配代理权限")
+		return
+	}
+	p, ok := s.loadAccessibleProxy(c, c.Param("proxy_id"))
+	if !ok {
+		return
+	}
+	if err := s.st.DeleteGrant(p.ID, cl.ID); err != nil {
+		s.failInternal(c, err, "删除授权失败")
+		return
+	}
+	s.closeUserConns(cl.ID, map[string]bool{p.ID: true})
+	if err := s.mgr.PushUserGrants(cl.ID); err != nil {
+		s.logWarn(c, "下发用户端授权失败", err, "op", "push_user_grants", "client", cl.ID)
+	}
+	s.audit(c, "proxy.revoke", "proxy", p.ID, "撤销用户端 "+cl.Name+" 的授权")
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 func containsStr(list []string, v string) bool {

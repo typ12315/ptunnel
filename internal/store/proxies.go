@@ -91,6 +91,26 @@ func (s *Store) ListProxiesVisible(userID int64, clientID string) ([]*Proxy, err
 	return s.queryProxies(q, args...)
 }
 
+// ListVisibleProxyIDs 返回用户可见的代理 ID（与 ListProxiesVisible 的可见范围一致）。
+func (s *Store) ListVisibleProxyIDs(userID int64) ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM proxies WHERE client_id IN (
+		SELECT id FROM clients WHERE kind = 'user' OR owner_id = ? OR id IN (
+			SELECT client_id FROM user_client_access WHERE user_id = ?))`, userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // ListPushable 返回需要下发给客户端的代理（已审批且启用）。
 func (s *Store) ListPushable(clientID string) ([]*Proxy, error) {
 	return s.queryProxies(`SELECT `+proxyCols+` FROM proxies WHERE client_id = ? AND approval = 'approved' ORDER BY remote_port ASC`, clientID)

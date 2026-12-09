@@ -12,7 +12,8 @@
       <el-table :data="filtered" v-loading="loading">
         <el-table-column label="名称" min-width="140">
           <template #default="{ row }">
-            <div>{{ row.name }}</div>
+            <div v-if="isUser" class="link" @click="openUserGrants(row)">{{ row.name }}</div>
+            <div v-else>{{ row.name }}</div>
             <div class="muted mono">{{ row.id }}</div>
           </template>
         </el-table-column>
@@ -167,6 +168,31 @@
         <el-button @click="releasesVisible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="userGrantVisible" :title="userGrantClient ? `代理权限 - ${userGrantClient.name}` : '代理权限'" width="640px">
+      <el-alert type="info" :closable="false" show-icon
+        title="展示该用户端当前可访问的代理，可随时授权或撤销"
+        description="撤销授权会立即断开该用户端对相应代理的活动连接；用户端在线时会自动同步最新权限。" />
+      <div class="grant-row">
+        <el-select v-model="grantProxyId" filterable placeholder="选择要授权的代理" style="flex: 1">
+          <el-option v-for="p in grantableProxies" :key="p.id" :label="`${p.name}（${p.bind_addr}:${p.remote_port} → ${p.target_addr}）`" :value="p.id" />
+        </el-select>
+        <el-button type="primary" :loading="grantSaving" :disabled="!grantProxyId" @click="addUserGrant">授权</el-button>
+      </div>
+      <el-table :data="userGrants" size="small" max-height="320">
+        <el-table-column label="代理" min-width="180" prop="name" />
+        <el-table-column label="服务端端口" width="120" prop="remote_port" />
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="danger" @click="removeUserGrant(row)">撤销</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div v-if="!userGrants.length" class="muted" style="margin-top: 8px">该用户端暂无代理权限</div>
+      <template #footer>
+        <el-button @click="userGrantVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -204,6 +230,18 @@ const releases = ref([])
 const releaseLoading = ref(false)
 const uploading = ref(false)
 const upload = reactive({ kind: 'agent', version: '', os: 'linux', arch: 'amd64', note: '', file: null, filename: '' })
+
+// 用户端代理权限管理
+const userGrantVisible = ref(false)
+const userGrantClient = ref(null)
+const userGrants = ref([])
+const grantProxies = ref([])
+const grantProxyId = ref('')
+const grantSaving = ref(false)
+const grantableProxies = computed(() => {
+  const ids = new Set(userGrants.value.map((g) => g.proxy_id))
+  return grantProxies.value.filter((p) => !ids.has(p.id))
+})
 
 let pollTimer = null
 let reqSeq = 0
@@ -443,12 +481,73 @@ async function copy(text) {
   }
 }
 
+async function openUserGrants(row) {
+  userGrantClient.value = row
+  grantProxyId.value = ''
+  userGrants.value = []
+  userGrantVisible.value = true
+  await Promise.all([loadUserGrants(), loadGrantProxies()])
+}
+
+async function loadUserGrants() {
+  if (!userGrantClient.value) return
+  try {
+    const { data } = await api.get(`/api/clients/${userGrantClient.value.id}/grants`)
+    userGrants.value = data.items || []
+  } catch (e) {
+    ElMessage.error(errText(e))
+  }
+}
+
+async function loadGrantProxies() {
+  try {
+    const { data } = await api.get('/api/proxies')
+    grantProxies.value = data.items || []
+  } catch (e) {
+    ElMessage.error(errText(e))
+  }
+}
+
+async function addUserGrant() {
+  if (!userGrantClient.value || !grantProxyId.value) return
+  grantSaving.value = true
+  try {
+    await api.post(`/api/clients/${userGrantClient.value.id}/grants`, { proxy_id: grantProxyId.value })
+    ElMessage.success('授权已添加')
+    grantProxyId.value = ''
+    await loadUserGrants()
+    await load()
+  } catch (e) {
+    ElMessage.error(errText(e))
+  } finally {
+    grantSaving.value = false
+  }
+}
+
+async function removeUserGrant(row) {
+  if (!userGrantClient.value) return
+  try {
+    await ElMessageBox.confirm(`撤销该用户端对代理 ${row.name} 的权限？该用户端的相关在线连接会被立即断开。`, '撤销授权', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await api.delete(`/api/clients/${userGrantClient.value.id}/grants/${row.proxy_id}`)
+    ElMessage.success('已撤销')
+    await loadUserGrants()
+    await load()
+  } catch (e) {
+    ElMessage.error(errText(e))
+  }
+}
+
 // 两个路由复用同一组件实例，切换页面时 onMounted 不会再触发，需主动重新加载
 watch(isUser, () => {
   items.value = []
   createVisible.value = false
   tokenVisible.value = false
   releasesVisible.value = false
+  userGrantVisible.value = false
   load()
 })
 
@@ -465,4 +564,6 @@ onUnmounted(() => {
 .code { background: #f5f7fa; padding: 12px; border-radius: 6px; white-space: pre-wrap; margin: 12px 0; }
 .upload-row { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
 .upload-form { margin-top: 12px; }
+.link { color: #409eff; cursor: pointer; }
+.grant-row { display: flex; gap: 10px; margin: 14px 0; }
 </style>

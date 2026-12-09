@@ -204,6 +204,8 @@ func (s *Server) buildRouter() *gin.Engine {
 		authed.POST("/clients/:id/revoke-cert", s.handleRevokeCert)
 		authed.GET("/clients/:id/pending", s.handlePendingProxies)
 		authed.GET("/clients/:id/grants", s.handleGetClientGrants)
+		authed.POST("/clients/:id/grants", s.handleAddClientGrant)
+		authed.DELETE("/clients/:id/grants/:proxy_id", s.handleDeleteClientGrant)
 		admin.POST("/clients/:id/upgrade", s.handleUpgradeClient)
 
 		admin.GET("/releases", s.handleListReleases)
