@@ -1,0 +1,24 @@
+[Unit]
+Description=PortTunnel Client
+Documentation=https://github.com/typ12315/ptunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ptunnel
+Group=ptunnel
+WorkingDirectory=/usr/local/share/ptunnel
+ExecStart=/usr/bin/ptunnel-client -c /etc/ptunnel/client.yaml
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# 证书与密钥由客户端在数据目录内生成/轮换
+ReadWritePaths=/usr/local/share/ptunnel
+
+[Install]
+WantedBy=multi-user.target
