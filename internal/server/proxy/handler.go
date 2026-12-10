@@ -92,9 +92,17 @@ type Handler struct {
 	macLookup       bool
 	halfCloseGrace  time.Duration
 
-	mu      sync.Mutex
-	metrics map[string]*counters
-	active  sync.Map // connID -> *activeConn
+	mu       sync.Mutex
+	metrics  map[string]*counters
+	limiters map[string]*proxyLimiter // 代理级带宽限制（同一代理的全部连接共享）
+	active   sync.Map                 // connID -> *activeConn
+}
+
+// proxyLimiter 保存单个代理的上下行令牌桶，连接之间共享以实现代理总带宽上限。
+type proxyLimiter struct {
+	rate int // 字节/秒
+	up   *limiter
+	down *limiter
 }
 
 // New 创建转发处理器。
@@ -117,6 +125,7 @@ func New(mgr *clientmgr.Manager, st *store.Store, aw *audit.Writer, sqlw *sqllog
 		macLookup:       macLookup,
 		halfCloseGrace:  halfCloseGrace,
 		metrics:         map[string]*counters{},
+		limiters:        map[string]*proxyLimiter{},
 	}
 }
 
@@ -129,6 +138,23 @@ func (h *Handler) counter(proxyID string) *counters {
 		h.metrics[proxyID] = c
 	}
 	return c
+}
+
+// limitersFor 返回代理共享的上下行限速器；未配置限速时返回 nil。
+// 同一代理的全部连接共享同一对令牌桶，实现代理总带宽上限；限速值变化时重建。
+func (h *Handler) limitersFor(p portmgr.Proxy) (*limiter, *limiter) {
+	if p.RateLimitMB <= 0 {
+		return nil, nil
+	}
+	bps := p.RateLimitMB * 1024 * 1024
+	h.mu.Lock()
+	l := h.limiters[p.ID]
+	if l == nil || l.rate != bps {
+		l = &proxyLimiter{rate: bps, up: newLimiter(bps), down: newLimiter(bps)}
+		h.limiters[p.ID] = l
+	}
+	h.mu.Unlock()
+	return l.up, l.down
 }
 
 // Snapshot 返回全部代理统计。
@@ -161,6 +187,16 @@ func (h *Handler) Prune(existing map[string]struct{}) {
 			continue // 仍有在途连接，等其结束后下次再清
 		}
 		delete(h.metrics, id)
+	}
+	// 清理已删除代理的带宽限速器；仍有在途连接时保留，避免影响正在传输的连接
+	for id := range h.limiters {
+		if _, ok := existing[id]; ok {
+			continue
+		}
+		if c := h.metrics[id]; c != nil && c.active.Load() > 0 {
+			continue
+		}
+		delete(h.limiters, id)
 	}
 }
 
@@ -422,12 +458,8 @@ func (h *Handler) pipe(user net.Conn, stream net.Conn, p portmgr.Proxy, bytesIn,
 		}
 	}()
 
-	// 上下行各自独立限速，避免双向共享同一份配额
-	var upLim, downLim *limiter
-	if p.RateLimitMB > 0 {
-		upLim = newLimiter(p.RateLimitMB * 1024 * 1024)
-		downLim = newLimiter(p.RateLimitMB * 1024 * 1024)
-	}
+	// 上下行各自独立限速，同一代理的全部连接共享配额，避免双向互相占用
+	upLim, downLim := h.limitersFor(p)
 	ch := make(chan string, 2)
 	go func() {
 		var src io.Reader = &trackReader{r: user, last: lastActive}

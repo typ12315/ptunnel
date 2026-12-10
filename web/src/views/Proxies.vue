@@ -58,6 +58,12 @@
             {{ formatBytes(row.stat.bytes_in) }} / {{ formatBytes(row.stat.bytes_out) }}
           </template>
         </el-table-column>
+        <el-table-column label="限速" width="100">
+          <template #default="{ row }">
+            <span v-if="row.rate_limit_mb > 0">{{ row.rate_limit_mb }} MB/s</span>
+            <span v-else class="muted">不限</span>
+          </template>
+        </el-table-column>
         <el-table-column label="授权用户" width="100">
           <template #default="{ row }">
             <el-button v-if="row.grant_count" link type="warning" @click="openGrants(row)">{{ row.grant_count }} 个</el-button>
@@ -119,6 +125,10 @@
         <el-form-item label="最大连接数">
           <el-input-number v-model="form.max_conns" :min="0" :max="100000" style="width: 180px" />
           <span class="muted" style="margin-left: 10px">0 表示使用全局默认</span>
+        </el-form-item>
+        <el-form-item label="最大带宽">
+          <el-input-number v-model="form.rate_limit_mb" :min="0" :max="100000" :step="1" style="width: 180px" />
+          <span class="muted" style="margin-left: 10px">MB/s，0 表示不限；按代理全部连接合计，上下行各自限速</span>
         </el-form-item>
         <el-form-item label="启用">
           <el-switch v-model="form.enabled" />
@@ -199,6 +209,7 @@ const form = reactive({
   target_addr: '',
   app_type: '',
   max_conns: 0,
+  rate_limit_mb: 0,
   enabled: true
 })
 
@@ -239,6 +250,7 @@ async function openCreate() {
     target_addr: '',
     app_type: '',
     max_conns: 0,
+    rate_limit_mb: 0,
     enabled: true
   })
   cidrsText.value = ''
@@ -256,6 +268,7 @@ function openEdit(row) {
     target_addr: row.target_addr,
     app_type: row.app_type || '',
     max_conns: row.max_conns,
+    rate_limit_mb: row.rate_limit_mb || 0,
     enabled: row.enabled
   })
   cidrsText.value = (row.allow_cidrs || []).join('\n')

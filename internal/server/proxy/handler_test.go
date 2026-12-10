@@ -9,6 +9,40 @@ import (
 	"ptunnel/internal/server/portmgr"
 )
 
+// TestLimitersSharedPerProxy 同一代理的全部连接应共享限速器，限速变化后重建。
+func TestLimitersSharedPerProxy(t *testing.T) {
+	h := New(nil, nil, nil, nil, nil, 0, 0, false, 0)
+	p := portmgr.Proxy{ID: "p1", RateLimitMB: 2}
+	up1, down1 := h.limitersFor(p)
+	if up1 == nil || down1 == nil {
+		t.Fatal("配置限速后应创建限速器")
+	}
+	if up1.rate != 2*1024*1024 {
+		t.Fatalf("限速值应按 MB/s 换算为字节/秒: %v", up1.rate)
+	}
+	up2, down2 := h.limitersFor(p)
+	if up1 != up2 || down1 != down2 {
+		t.Fatal("同一代理的多个连接应共享同一组限速器")
+	}
+
+	if up, down := h.limitersFor(portmgr.Proxy{ID: "p1"}); up != nil || down != nil {
+		t.Fatal("未配置限速时不应限速")
+	}
+
+	up3, _ := h.limitersFor(portmgr.Proxy{ID: "p1", RateLimitMB: 5})
+	if up3 == up1 {
+		t.Fatal("限速值变化后应重建限速器")
+	}
+	if up3.rate != 5*1024*1024 {
+		t.Fatalf("重建后的限速值异常: %v", up3.rate)
+	}
+
+	h.Prune(map[string]struct{}{})
+	if _, ok := h.limiters["p1"]; ok {
+		t.Fatal("代理删除后应清理限速器")
+	}
+}
+
 // TestActiveConns 验证在途连接快照按开始时间倒序并读取实时字节数。
 func TestActiveConns(t *testing.T) {
 	h := &Handler{}
